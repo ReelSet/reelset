@@ -259,7 +259,17 @@ async def test_github_derives_repo_from_url_variants():
 
 @pytest.mark.parametrize(
     'url', ['https://example.com/a/b', 'https://github.com/', 'https://github.com/only-owner',
-            'https://github.com/a/b%2Fc']
+            'https://github.com/a/b%2Fc', 'https://github.com/./b', 'https://github.com/a/..',
+            'https://github.com/../..', 'https://github.com/a/.', 'https://github.com/orgs/acme',
+            'https://github.com/users/alice', 'https://github.com/topics/rust',
+            'https://github.com/sponsors/alice', 'https://github.com/marketplace/actions',
+            'https://github.com/apps/dependabot', 'https://github.com/features/actions',
+            'https://github.com/collections/devops', 'https://github.com/search/advanced',
+            'https://github.com/settings/profile', 'https://github.com/login/oauth',
+            'https://github.com/about/careers', 'https://github.com/pricing/plans',
+            'https://github.com/explore/repos', 'https://github.com/notifications/beta',
+            'https://github.com/issues/assigned', 'https://github.com/pulls/review',
+            'https://github.com/new/import', 'https://github.com/Orgs/acme']
 )
 async def test_github_non_repo_url_returns_empty(url):
     gh = Github()
@@ -356,10 +366,11 @@ async def test_article_news_uses_mention_url(pages):
 
 @pytest.fixture
 def stubs(monkeypatch):
-    calls: dict[str, list] = {'github': [], 'discussion': [], 'article': []}
+    calls: dict[str, list] = {'github': [], 'github_mentions': [], 'discussion': [], 'article': []}
 
     async def github(m, *, token, **kw):
         calls['github'].append((m.id, token))
+        calls['github_mentions'].append(m)
         return [Material('g', 'g', 'g', 'readme')]
 
     async def discussion(m, **kw):
@@ -422,7 +433,7 @@ async def test_hn_adds_linked_article_once(stubs):
         None,
         'https://news.ycombinator.com/item?id=1',
         'https://news.ycombinator.com/item?id=2',
-        'https://github.com/a/b',
+        'https://github.com/orgs/a',
         'https://www.reddit.com/r/x/comments/abc/t/',
     ],
 )
@@ -474,3 +485,80 @@ def test_settings_github_token_not_in_repr_and_in_secrets():
     assert 'ghp_abc' not in repr(s)
     assert 'ghp_abc' in s.secrets
     assert Settings.from_env({}).github_token == ''
+
+
+HN_ITEM = 'https://news.ycombinator.com/item?id=1'
+
+
+@pytest.mark.parametrize(
+    'source, url, linked',
+    [
+        ('hn', HN_ITEM, REPO_URL),
+        ('hn', HN_ITEM, REPO_URL + '/tree/main/src'),
+        ('reddit', 'https://www.reddit.com/r/x/comments/abc/t/', REPO_URL + '.git'),
+        ('news', REPO_URL + '/', None),
+        ('youtube', 'https://youtu.be/abc', 'https://www.github.com/sindresorhus/is-plain-obj#readme'),
+        ('papers', 'https://arxiv.org/abs/1', REPO_URL),
+    ],
+)
+async def test_linked_repo_goes_to_github_adapter_not_crawler(stubs, source, url, linked):
+    m = mention(source, url, linked)
+    out = await adapters.gather(m, SETTINGS)
+    assert stubs['article'] == []
+    assert stubs['github'] == [('m1', 'ghp_x')]
+    [as_repo] = stubs['github_mentions']
+    assert (as_repo.source, as_repo.url, as_repo.linked_url) == ('github', REPO_URL, None)
+    assert as_repo.id == 'm1'
+    kinds = [x.kind for x in out]
+    assert 'readme' in kinds
+    assert ('comments' in kinds) == (source in ('hn', 'reddit'))
+    assert adapters.article_url(m) == REPO_URL
+
+
+@pytest.mark.parametrize('linked', ['https://github.com/orgs/acme', 'https://github.com/a/..'])
+async def test_non_repo_github_link_keeps_the_article_path(stubs, linked):
+    out = await adapters.gather(mention('news', linked), SETTINGS)
+    assert [x.kind for x in out] == ['article']
+    assert stubs['article'] == [None]
+    assert stubs['github'] == []
+
+    out = await adapters.gather(mention('hn', HN_ITEM, linked), SETTINGS)
+    assert [x.kind for x in out] == ['comments']
+    assert stubs['github'] == []
+    assert adapters.article_url(mention('hn', HN_ITEM, linked)) is None
+
+
+async def test_hn_repo_link_uses_github_api_and_never_crawls(monkeypatch):
+    gh = Github()
+
+    async def via_mock(m, *, token, **kw):
+        return await gather_github(m, token=token, client=gh.client())
+
+    async def discussion(m, **kw):
+        return [Material(m.url, 't', 'thread text', 'comments')]
+
+    crawled = []
+
+    async def fetch_page(url, **kw):
+        crawled.append(url)
+        return None
+
+    monkeypatch.setattr(adapters, 'gather_github', via_mock)
+    monkeypatch.setattr(adapters, 'gather_discussion', discussion)
+    monkeypatch.setattr('research.adapters.article.fetch_page', fetch_page)
+    monkeypatch.setattr('research.crawl.fetch_page', fetch_page)
+
+    out = await adapters.gather(mention('hn', HN_ITEM, REPO_URL), SETTINGS)
+
+    assert crawled == []
+    assert '/repos/sindresorhus/is-plain-obj/readme' in gh.paths()
+    assert any(p.startswith('/repos/sindresorhus/is-plain-obj/issues') for p in gh.paths())
+    kinds = [x.kind for x in out]
+    assert kinds[0] == 'comments' and 'readme' in kinds and 'issue' in kinds
+
+
+def test_without_article_for_repo_link_keeps_the_discussion():
+    m = mention('hn', HN_ITEM, REPO_URL)
+    rest = adapters.without_article(m)
+    assert rest is not None and rest.linked_url is None and rest.url == HN_ITEM
+    assert adapters.without_article(mention('news', REPO_URL)) is None

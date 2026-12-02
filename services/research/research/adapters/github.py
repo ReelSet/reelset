@@ -25,20 +25,48 @@ _NAME = re.compile(r'^[A-Za-z0-9._-]+$')
 _HTML_COMMENT = re.compile(r'<!--[\s\S]*?-->')
 _CONTROL = re.compile('[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f\\u200b-\\u200f\\u2028\\u2029\\ufeff]')
 _CHANGELOG = re.compile(r'^(changelog|changes|history|releases?)(\.(md|markdown|txt|rst))?$', re.I)
+# first path segments of github.com pages that are not owner/repo
+RESERVED_FIRST_SEGMENTS = frozenset(
+    {
+        'orgs', 'users', 'topics', 'sponsors', 'marketplace', 'apps', 'features', 'collections',
+        'search', 'settings', 'login', 'about', 'pricing', 'explore', 'notifications', 'issues',
+        'pulls', 'new',
+    }
+)
+
+
+def _segment_ok(segment: str) -> bool:
+    return segment not in ('.', '..') and bool(_NAME.match(segment))
+
+
+def repo_of_url(url: str | None) -> tuple[str, str] | None:
+    try:
+        parts = urlsplit(url or '')
+        host = (parts.hostname or '').lower()
+    except ValueError:
+        return None
+    if host not in ('github.com', 'www.github.com'):
+        return None
+    segments = [s for s in parts.path.split('/') if s]
+    if len(segments) < 2 or segments[0].lower() in RESERVED_FIRST_SEGMENTS:
+        return None
+    owner, name = segments[0], re.sub(r'\.git$', '', segments[1], flags=re.I)
+    if _segment_ok(owner) and _segment_ok(name):
+        return owner, name
+    return None
+
+
+def repo_url(url: str | None) -> str | None:
+    """Canonical `https://github.com/owner/name` for a link into a repo, else None."""
+    repo = repo_of_url(url)
+    return f'{WEB}/{repo[0]}/{repo[1]}' if repo else None
 
 
 def _repo_of(m: MentionIn) -> tuple[str, str] | None:
     for url in (m.url, m.linked_url):
-        parts = urlsplit(url or '')
-        host = (parts.hostname or '').lower()
-        if host not in ('github.com', 'www.github.com'):
-            continue
-        segments = [s for s in parts.path.split('/') if s]
-        if len(segments) < 2:
-            continue
-        owner, name = segments[0], re.sub(r'\.git$', '', segments[1], flags=re.I)
-        if _NAME.match(owner) and _NAME.match(name):
-            return owner, name
+        repo = repo_of_url(url)
+        if repo:
+            return repo
     return None
 
 

@@ -572,3 +572,45 @@ async def test_pipeline_drops_mention_text_already_gathered():
     ctx, _ = make_ctx()
     await run_pipeline(make_req([covered], max_searches=0), ctx, fakes2.deps())
     assert [url for url, _, _ in llm2.blocks] == [HN]
+
+
+async def test_pipeline_repo_linked_by_two_mentions_is_gathered_once(monkeypatch):
+    from research import adapters
+    from research.adapters import article as article_mod
+
+    repo = 'https://github.com/finiteloop/truss'
+    gathered = []
+    discussed = []
+
+    async def fake_github(m, *, token, **kw):
+        gathered.append((m.source, m.url))
+        text = 'Truss is a programming language whose contracts are checked at build time.'
+        return [Material(f'{m.url}#readme', 'finiteloop/truss README', text, 'readme')]
+
+    async def fake_discussion(m, **kw):
+        discussed.append(m.id)
+        text = f'Discussion at {m.url}: people argue about the contract syntax.'
+        return [Material(m.url, m.title, text, 'comments')]
+
+    reddit = 'https://www.reddit.com/r/x/comments/abc/'
+    llm = FakeLlm(plan={'questions': [], 'queries': [], 'deepReadUrls': [repo]})
+    fakes = Fakes(llm=llm)
+    monkeypatch.setattr(adapters, 'gather_github', fake_github)
+    monkeypatch.setattr(adapters, 'gather_discussion', fake_discussion)
+    monkeypatch.setattr(article_mod, 'fetch_page', fakes.fetch_page)
+    mentions = [
+        MentionIn(id='m1', source='hn', url=HN, linked_url=repo, title='Truss'),
+        MentionIn(id='m2', source='reddit', url=reddit, linked_url=repo + '/', title='Truss'),
+        MentionIn(id='m3', source='news', url=repo + '.git', title='Truss repo'),
+    ]
+    ctx, _ = make_ctx()
+
+    dossier = await run_pipeline(
+        make_req(mentions, max_searches=0), ctx, fakes.deps(gather=adapters.gather)
+    )
+
+    assert gathered == [('github', repo)]
+    assert sorted(discussed) == ['m1', 'm2']
+    assert fakes.fetched == []
+    assert dossier.pages == []
+    assert f'{repo}#readme' in {c.source_url for c in dossier.chunks}
