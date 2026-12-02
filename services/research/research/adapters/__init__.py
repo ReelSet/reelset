@@ -12,7 +12,15 @@ from research.models import MentionIn
 
 log = logging.getLogger('research.adapters')
 
-__all__ = ['Material', 'gather', 'gather_article', 'gather_discussion', 'gather_github']
+__all__ = [
+    'Material',
+    'article_url',
+    'gather',
+    'gather_article',
+    'gather_discussion',
+    'gather_github',
+    'without_article',
+]
 
 _SKIP_HOSTS = ('github.com', 'reddit.com', 'news.ycombinator.com')
 
@@ -27,6 +35,22 @@ def _linked_article(m: MentionIn) -> bool:
         return False
     host = _host(linked)
     return bool(host) and not any(host == h or host.endswith(f'.{h}') for h in _SKIP_HOSTS)
+
+
+def article_url(m: MentionIn) -> str | None:
+    """The page `gather(m)` would crawl, if any."""
+    if m.source == 'github':
+        return None
+    if m.source in ('hn', 'reddit'):
+        return m.linked_url if _linked_article(m) else None
+    return m.linked_url or m.url
+
+
+def without_article(m: MentionIn) -> MentionIn | None:
+    """`m` with its article crawl removed, or None when the crawl is all `gather(m)` does."""
+    if m.source in ('hn', 'reddit'):
+        return m.model_copy(update={'linked_url': None})
+    return None
 
 
 def _keep(results: list, mention_id: str) -> list[Material]:

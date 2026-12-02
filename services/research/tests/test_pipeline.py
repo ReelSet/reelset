@@ -13,7 +13,7 @@ from research.crawl import Page
 from research.jobs import JobContext, JobRunner
 from research.models import Budget, Dossier, DossierRequest, Job, MentionIn
 from research.pipeline import Deps, run_pipeline
-from research.search import SearchHit
+from research.search import SearchError, SearchHit
 
 SETTINGS = Settings(
     anthropic_api_key='sk-test-key', model='claude-haiku-5-5', searxng_url='http://searx.test'
@@ -97,7 +97,10 @@ class Fakes:
         self.searched.append((query, kw))
         got = self.hits.get(query, [])
         if isinstance(got, BaseException):
-            raise got
+            # mirrors the real search(): swallow unless the caller asks for the failure
+            if kw.get('raise_on_error'):
+                raise SearchError(type(got).__name__)
+            return []
         return got
 
     async def fetch_page(self, url: str, **kw) -> Page | None:
@@ -190,14 +193,32 @@ async def test_pipeline_happy_path():
     assert job.cost_usd > 0
 
 
-async def test_pipeline_search_down_still_done_with_warning():
+def use_searx(monkeypatch, failing: set[str]) -> list[str]:
+    from research import search as search_mod
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        query = request.url.params['q']
+        seen.append(query)
+        if query in failing or '*' in failing:
+            return httpx.Response(500, text='searx down')
+        urls = [f'https://s.example/{query}-{i}' for i in range(2)]
+        return httpx.Response(
+            200, json={'results': [{'title': u, 'url': u, 'content': 'c'} for u in urls]}
+        )
+
+    monkeypatch.setattr(search_mod, '_transport', httpx.MockTransport(handler))
+    return seen
+
+
+async def test_pipeline_search_down_still_done_with_warning(monkeypatch):
+    from research.search import search
+
+    searched = use_searx(monkeypatch, {'*'})
     llm = FakeLlm(plan={'questions': [], 'queries': ['q1', 'q2'], 'deepReadUrls': []})
-    fakes = Fakes(
-        materials={'m1': [thread_material()]},
-        hits={'q1': httpx.ConnectError('refused'), 'q2': httpx.ConnectError('refused')},
-        llm=llm,
-    )
-    runner = JobRunner(lambda req, ctx: run_pipeline(req, ctx, fakes.deps()))
+    fakes = Fakes(materials={'m1': [thread_material()]}, llm=llm)
+    runner = JobRunner(lambda req, ctx: run_pipeline(req, ctx, fakes.deps(search=search)))
     job_id = runner.submit(make_req())
     for _ in range(200):
         if runner.get(job_id).status == 'done':
@@ -205,8 +226,13 @@ async def test_pipeline_search_down_still_done_with_warning():
         await asyncio.sleep(0.01)
     job = runner.get(job_id)
 
+    assert searched == ['q1', 'q2']
     assert job.status == 'done'
-    assert job.warnings.count('search failed (ConnectError)') == 1
+    assert [w for w in job.warnings if w.startswith('search failed')] == [
+        'search failed (HTTPStatusError http 500)'
+    ]
+    assert 'search returned no hits' in job.warnings
+    assert not any('searx' in w or 'q1' in w for w in job.warnings)
     assert [(s.query, s.hits) for s in job.dossier.searches] == [('q1', []), ('q2', [])]
     assert job.dossier.pages == [] and fakes.fetched == []
     assert [c.source_url for c in job.dossier.chunks] == [HN]
@@ -215,7 +241,29 @@ async def test_pipeline_search_down_still_done_with_warning():
     ctx, quiet = make_ctx()
     dossier = await run_pipeline(make_req(), ctx, empty.deps())
     assert 'search returned no hits' in quiet.warnings
+    assert not any(w.startswith('search failed') for w in quiet.warnings)
     assert dossier.chunks
+
+
+async def test_pipeline_search_partial_outage(monkeypatch):
+    from research.search import search
+
+    searched = use_searx(monkeypatch, {'q2'})
+    llm = FakeLlm(plan={'questions': [], 'queries': ['q1', 'q2', 'q3'], 'deepReadUrls': []})
+    fakes = Fakes(materials={'m1': [thread_material()]}, llm=llm)
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(make_req(), ctx, fakes.deps(search=search))
+
+    assert searched == ['q1', 'q2', 'q3']
+    assert [w for w in job.warnings if w.startswith('search')] == [
+        'search failed (HTTPStatusError http 500)'
+    ]
+    assert [len(s.hits) for s in dossier.searches] == [2, 0, 2]
+    expected = {f'https://s.example/{q}-{i}' for q in ('q1', 'q3') for i in range(2)}
+    assert set(fakes.fetched) == expected
+    assert {p.url for p in dossier.pages} == expected
+    assert {c.source_url for c in dossier.chunks} == expected | {HN}
 
 
 async def test_pipeline_page_timeout_partial():
@@ -449,3 +497,76 @@ async def test_pipeline_end_to_end_with_real_wiring(monkeypatch):
         HN, BLOG, 'https://s.example/a', 'https://s.example/b'
     }
     assert set(dossier['chunks'][0]) == {'label', 'text', 'sourceUrl', 'sourceTitle'}
+
+
+async def test_pipeline_shared_linked_url_is_gathered_once(monkeypatch):
+    from research import adapters
+    from research.adapters import article as article_mod
+
+    async def fake_discussion(m, **kw):
+        text = f'Discussion at {m.url}: people argue about the allocator design.'
+        return [Material(m.url, m.title, text, 'comments')]
+
+    reddit = 'https://www.reddit.com/r/x/comments/abc/'
+    llm = FakeLlm(plan={'questions': [], 'queries': [], 'deepReadUrls': [BLOG]})
+    fakes = Fakes(llm=llm)
+    monkeypatch.setattr(adapters, 'gather_discussion', fake_discussion)
+    monkeypatch.setattr(article_mod, 'fetch_page', fakes.fetch_page)
+    mentions = [
+        MentionIn(id='m1', source='hn', url=HN, linked_url=BLOG, title='Show HN: Bun'),
+        MentionIn(id='m2', source='reddit', url=reddit, linked_url=BLOG + '/', title='Bun'),
+        MentionIn(id='m3', source='news', url=BLOG, title='Bun blog'),
+    ]
+    ctx, _ = make_ctx()
+
+    dossier = await run_pipeline(
+        make_req(mentions, max_searches=0), ctx, fakes.deps(gather=adapters.gather)
+    )
+
+    assert fakes.fetched == [BLOG]
+    urls = [url for url, _, _ in llm.blocks]
+    assert urls.count(BLOG) == 1
+    assert sorted(urls) == sorted([HN, reddit, BLOG])
+    assert dossier.pages == []
+    assert {c.source_url for c in dossier.chunks} == {HN, reddit, BLOG}
+
+
+async def test_pipeline_dedupes_identical_material():
+    mentions = [
+        MentionIn(id='m1', source='hn', url=HN, title='Show HN: Bun'),
+        MentionIn(id='m2', source='hn', url=HN + '#top', title='Show HN: Bun again'),
+    ]
+    twin = Material(HN, 'Show HN: Bun', '  ' + THREAD.replace(' ', '   ') + '\n', 'comments')
+    llm = FakeLlm(plan={'questions': [], 'queries': [], 'deepReadUrls': []})
+    fakes = Fakes(materials={'m1': [thread_material()], 'm2': [twin]}, llm=llm)
+    ctx, _ = make_ctx()
+
+    await run_pipeline(make_req(mentions, max_searches=0), ctx, fakes.deps())
+
+    assert [url for url, _, _ in llm.blocks] == [HN]
+
+
+async def test_pipeline_drops_mention_text_already_gathered():
+    fresh = 'A brand new comment that is not in the thread at all.'
+    mention = MentionIn(
+        id='m1',
+        source='hn',
+        url=HN,
+        title='Show HN: Bun',
+        body='The benchmarks in the launch   post look CHERRY-PICKED',
+        extra_texts=[fresh, THREAD],
+    )
+    llm = FakeLlm(plan={'questions': [], 'queries': [], 'deepReadUrls': []})
+    fakes = Fakes(materials={'m1': [thread_material()]}, llm=llm)
+    ctx, _ = make_ctx()
+
+    await run_pipeline(make_req([mention], max_searches=0), ctx, fakes.deps())
+
+    assert [(url, text) for url, _, text in llm.blocks] == [(HN, THREAD), (HN, fresh)]
+
+    covered = mention.model_copy(update={'extra_texts': [THREAD]})
+    llm2 = FakeLlm(plan={'questions': [], 'queries': [], 'deepReadUrls': []})
+    fakes2 = Fakes(materials={'m1': [thread_material()]}, llm=llm2)
+    ctx, _ = make_ctx()
+    await run_pipeline(make_req([covered], max_searches=0), ctx, fakes2.deps())
+    assert [url for url, _, _ in llm2.blocks] == [HN]

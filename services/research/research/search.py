@@ -18,6 +18,10 @@ MAX_HIT_SNIPPET_CHARS = 1000
 _transport: httpx.AsyncBaseTransport | None = None
 
 
+class SearchError(RuntimeError):
+    """Search failed; the message is only the error class name and http status."""
+
+
 @dataclass
 class SearchHit:
     title: str
@@ -40,7 +44,13 @@ def url_key(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, parts.query, ''))
 
 
-async def search(query: str, *, limit: int = 8, base_url: str | None = None) -> list[SearchHit]:
+async def search(
+    query: str,
+    *,
+    limit: int = 8,
+    base_url: str | None = None,
+    raise_on_error: bool = False,
+) -> list[SearchHit]:
     if not (query or '').strip() or limit < 1:
         return []
     base = (base_url or Settings.from_env().searxng_url).rstrip('/')
@@ -53,9 +63,13 @@ async def search(query: str, *, limit: int = 8, base_url: str | None = None) -> 
             raise ValueError('results is not a list')
     except httpx.HTTPStatusError as e:
         log.warning('search failed: http %d', e.response.status_code)
+        if raise_on_error:
+            raise SearchError(f'{type(e).__name__} http {e.response.status_code}') from None
         return []
     except Exception as e:
         log.warning('search failed: %s', type(e).__name__)
+        if raise_on_error:
+            raise SearchError(type(e).__name__) from None
         return []
 
     hits: list[SearchHit] = []

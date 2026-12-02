@@ -1,11 +1,14 @@
 import asyncio
+import hashlib
 import inspect
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
 from research import llm
+from research.adapters import article_url, without_article
 from research.adapters.base import MAX_MATERIAL_CHARS, Material
 from research.config import Settings
 from research.crawl import MAX_CONCURRENT_CRAWLS, Page
@@ -24,7 +27,13 @@ from research.models import SearchHit as HitRecord
 from research.plan import default_queries, make_plan
 from research.rank import rank_findings
 from research.safety import assert_public_url
-from research.search import MAX_HIT_SNIPPET_CHARS, MAX_HIT_TITLE_CHARS, SearchHit, url_key
+from research.search import (
+    MAX_HIT_SNIPPET_CHARS,
+    MAX_HIT_TITLE_CHARS,
+    SearchError,
+    SearchHit,
+    url_key,
+)
 
 log = logging.getLogger('research.pipeline')
 
@@ -35,6 +44,8 @@ PAGE_TIMEOUT_S = 20.0
 PAGE_GUARD_FACTOR = 1.25
 MAX_TITLE_CHARS = 200
 EMPTY_WARNING = 'no source material gathered, empty dossier'
+
+_WS = re.compile(r'\s+')
 
 GatherFn = Callable[[MentionIn, Settings], Awaitable[list[Material]]]
 SearchFn = Callable[..., Awaitable[list[SearchHit]]]
@@ -76,19 +87,49 @@ async def _soft(ctx: JobContext, item_id: str, step: str, run: Callable[[], Any]
         return default
 
 
-def _mention_material(m: MentionIn) -> Material | None:
-    texts = [t.strip() for t in (m.body or '', *m.extra_texts) if t and t.strip()]
+def _norm(text: str) -> str:
+    return _WS.sub(' ', text or '').strip().casefold()
+
+
+def _mention_material(m: MentionIn, gathered: list[str]) -> Material | None:
+    """The mention's own text, minus any piece already inside material gathered for its url."""
+    texts = [
+        t.strip()
+        for t in (m.body or '', *m.extra_texts)
+        if t and t.strip() and not any(_norm(t) in g for g in gathered)
+    ]
     if not texts:
         return None
     kind = 'comments' if m.source in ('hn', 'reddit') else 'article'
     return Material(m.url, _title(m.title), '\n\n'.join(texts)[:MAX_MATERIAL_CHARS], kind)
 
 
+def _schedule(mentions: list[MentionIn]) -> list[MentionIn | None]:
+    """Each linked article is crawled by the first mention that points at it, not by every one."""
+    scheduled: set[str] = set()
+    out: list[MentionIn | None] = []
+    for m in mentions:
+        url = article_url(m)
+        if url and url_key(url) in scheduled:
+            out.append(without_article(m))
+            continue
+        if url:
+            scheduled.add(url_key(url))
+        out.append(m)
+    return out
+
+
+async def _nothing() -> list[Material]:
+    return []
+
+
 async def _gather(req: DossierRequest, ctx: JobContext, deps: Deps) -> list[Material]:
-    out = [mat for m in req.mentions if (mat := _mention_material(m)) is not None]
+    to_gather = _schedule(req.mentions)
     results = await asyncio.gather(
-        *(deps.gather(m, deps.settings) for m in req.mentions), return_exceptions=True
+        *(deps.gather(m, deps.settings) if m else _nothing() for m in to_gather),
+        return_exceptions=True,
     )
+    gathered: list[Material] = []
     for m, res in zip(req.mentions, results):
         if isinstance(res, asyncio.CancelledError):
             raise res
@@ -98,7 +139,24 @@ async def _gather(req: DossierRequest, ctx: JobContext, deps: Deps) -> list[Mate
             )
             ctx.warn(f'gather failed for a {m.source} mention ({type(res).__name__})')
             continue
-        out.extend(mat for mat in res if isinstance(mat, Material) and (mat.text or '').strip())
+        gathered.extend(mat for mat in res if isinstance(mat, Material) and _norm(mat.text))
+
+    by_url: dict[str, list[str]] = {}
+    for mat in gathered:
+        by_url.setdefault(url_key(mat.sourceUrl), []).append(_norm(mat.text))
+    own = [_mention_material(m, by_url.get(url_key(m.url), [])) for m in req.mentions]
+
+    seen: set[tuple[str, str]] = set()
+    out: list[Material] = []
+    for mat in [*gathered, *(o for o in own if o is not None)]:
+        key = (url_key(mat.sourceUrl), hashlib.sha256(_norm(mat.text).encode()).hexdigest())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(mat)
+    dropped = len(gathered) + sum(o is not None for o in own) - len(out)
+    if dropped:
+        log.info('item %s: dropped %d duplicate materials', req.item_id, dropped)
     return out
 
 
@@ -140,11 +198,15 @@ async def _search(
     for query in plan.queries[: req.budget.max_searches]:
         try:
             hits = await deps.search(
-                query, limit=SEARCH_LIMIT, base_url=deps.settings.searxng_url
+                query,
+                limit=SEARCH_LIMIT,
+                base_url=deps.settings.searxng_url,
+                raise_on_error=True,
             )
         except Exception as e:
-            log.warning('search failed for item %s: %s', req.item_id, type(e).__name__)
-            ctx.warn(f'search failed ({type(e).__name__})')
+            reason = str(e) if isinstance(e, SearchError) else type(e).__name__
+            log.warning('search failed for item %s: %s', req.item_id, reason)
+            ctx.warn(f'search failed ({reason})')
             hits = []
         kept: list[HitRecord] = []
         for h in hits:

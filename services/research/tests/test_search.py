@@ -8,6 +8,7 @@ from research import search as search_mod
 from research.search import (
     MAX_HIT_SNIPPET_CHARS,
     MAX_HIT_TITLE_CHARS,
+    SearchError,
     SearchHit,
     search,
     url_key,
@@ -163,3 +164,30 @@ async def test_done_log_has_counts_in_message(monkeypatch, caplog):
     with caplog.at_level('INFO', logger='research.search'):
         await search('q', base_url='http://s.test')
     assert 'search done: 2 raw, 1 kept' in caplog.text
+
+
+async def test_raise_on_error_reports_class_and_status_only(monkeypatch):
+    use_transport(monkeypatch, lambda r: httpx.Response(500, text='boom secret-ish body'))
+    with pytest.raises(SearchError) as err:
+        await search('private query', base_url='http://s.test', raise_on_error=True)
+    assert str(err.value) == 'HTTPStatusError http 500'
+
+    def refused(request):
+        raise httpx.ConnectError('refused http://s.test/search?q=private', request=request)
+
+    use_transport(monkeypatch, refused)
+    with pytest.raises(SearchError) as err:
+        await search('private query', base_url='http://s.test', raise_on_error=True)
+    assert str(err.value) == 'ConnectError'
+
+    use_transport(monkeypatch, lambda r: httpx.Response(200, text='<html>'))
+    with pytest.raises(SearchError) as err:
+        await search('private query', base_url='http://s.test', raise_on_error=True)
+    assert str(err.value) == 'JSONDecodeError'
+    assert err.value.__cause__ is None and err.value.__suppress_context__
+
+
+async def test_raise_on_error_still_returns_hits(monkeypatch):
+    use_transport(monkeypatch, lambda r: httpx.Response(200, json=results('https://a.com/x')))
+    hits = await search('q', base_url='http://s.test', raise_on_error=True)
+    assert [h.url for h in hits] == ['https://a.com/x']
