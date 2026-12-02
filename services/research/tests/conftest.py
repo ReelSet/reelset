@@ -1,3 +1,5 @@
+from contextlib import AsyncExitStack
+
 import httpx
 import pytest
 
@@ -43,17 +45,17 @@ async def empty_run(req: DossierRequest, ctx: JobContext) -> Dossier:
 
 
 @pytest.fixture
-def make_client():
+async def make_client():
     from research.app import create_app
 
-    clients = []
+    async with AsyncExitStack() as stack:
 
-    def build(run=empty_run, **settings_over):
-        app = create_app(run, make_settings(**settings_over))
-        client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url='http://test'
-        )
-        clients.append(client)
-        return client
+        def build(run=empty_run, **settings_over):
+            app = create_app(run, make_settings(**settings_over))
+            client = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://test'
+            )
+            stack.push_async_callback(client.aclose)
+            return client
 
-    yield build
+        yield build

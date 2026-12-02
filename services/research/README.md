@@ -17,9 +17,9 @@ only from `research-api` over the compose network. The only host mount is the re
 The first `docker compose build` is slow (several minutes) and the image is large: it installs
 the Python requirements, a Chromium browser and its system libraries
 (`playwright install --with-deps chromium`, then `crawl4ai-setup`). Later builds reuse the layer
-cache unless `requirements.txt` changes. The container command is a placeholder
-(`python -m research.main`); `research/main.py` is created in Task 7, so the API container will
-not start before then.
+cache unless `requirements.txt` changes. The container runs `python -m research.main`, which
+starts uvicorn on `0.0.0.0:$PORT` (default 8088) inside the container with the real pipeline.
+`JOB_TIMEOUT_S` (default 600) caps one job; a timed-out job ends `failed` with error `timeout`.
 
 ## Tests
 

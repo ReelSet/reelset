@@ -1,0 +1,68 @@
+from research.models import DossierChunk, Finding
+from research.rank import PRIORITY, rank_findings
+
+
+def f(label: str, text: str, url: str = 'https://a.example/x', title: str = 'A') -> Finding:
+    return Finding(label=label, text=text, source_url=url, source_title=title, excerpt=text)
+
+
+def test_rank_priority_and_cap():
+    assert PRIORITY == (
+        'counterpoint', 'opinion', 'number', 'fact', 'how-it-works', 'quote', 'context', 'visual',
+    )
+    findings = [
+        f('visual', 'A diagram of the pipeline.', 'https://v.example'),
+        f('fact', 'It is written in Zig.', 'https://f.example'),
+        f('context', 'It came out of a 2021 side project.', 'https://c.example'),
+        f('counterpoint', 'Critics say the benchmarks are cherry-picked.', 'https://k.example'),
+        f('quote', '"We rewrote it twice," the maintainer said.', 'https://q.example'),
+        f('number', 'Builds went from 9 minutes to 2.', 'https://n.example'),
+        f('opinion', 'Commenters like the bundler most.', 'https://o.example'),
+        f('how-it-works', 'It uses JavaScriptCore instead of V8.', 'https://h.example'),
+        f('fact', '  it is WRITTEN in   zig. ', 'https://other.example'),
+    ]
+
+    chunks = rank_findings(findings, target_chars=10_000)
+
+    assert [c.label for c in chunks] == list(PRIORITY)
+    assert chunks[0] == DossierChunk(
+        label='counterpoint',
+        text='Critics say the benchmarks are cherry-picked.',
+        source_url='https://k.example',
+        source_title='A',
+    )
+    assert sum(1 for c in chunks if c.text.casefold().strip().startswith('it is written')) == 1
+
+    capped = rank_findings(findings, target_chars=90)
+    assert sum(len(c.text) for c in capped) <= 90
+    assert [c.label for c in capped] == ['counterpoint', 'opinion']
+
+    long_first = [f('counterpoint', 'x ' * 60), f('fact', 'Short fact.', 'https://s.example')]
+    assert [c.text for c in rank_findings(long_first, target_chars=50)] == ['Short fact.']
+    assert rank_findings(findings, target_chars=0) == []
+    assert rank_findings([], target_chars=5000) == []
+
+
+def test_rank_diversity_three_per_source():
+    a = 'https://a.example/post'
+    findings = [f('counterpoint', f'Critic {i} disagrees with the claim.', a) for i in range(5)]
+    findings.append(f('fact', 'The project is MIT licensed.', 'https://b.example', 'B'))
+    findings.append(f('context', 'It follows an older tool.', 'https://c.example', 'C'))
+
+    chunks = rank_findings(findings, target_chars=10_000)
+    assert [(c.source_url, c.label) for c in chunks] == [
+        (a, 'counterpoint'),
+        (a, 'counterpoint'),
+        (a, 'counterpoint'),
+        ('https://b.example', 'fact'),
+        ('https://c.example', 'context'),
+        (a, 'counterpoint'),
+        (a, 'counterpoint'),
+    ]
+    assert [c.text for c in chunks[:3]] == [
+        f'Critic {i} disagrees with the claim.' for i in range(3)
+    ]
+
+    first_five = sum(len(c.text) for c in chunks[:5])
+    tight = rank_findings(findings, target_chars=first_five)
+    assert [c.source_url for c in tight] == [a, a, a, 'https://b.example', 'https://c.example']

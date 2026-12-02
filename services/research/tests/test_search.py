@@ -5,7 +5,13 @@ import httpx
 import pytest
 
 from research import search as search_mod
-from research.search import SearchHit, search
+from research.search import (
+    MAX_HIT_SNIPPET_CHARS,
+    MAX_HIT_TITLE_CHARS,
+    SearchHit,
+    search,
+    url_key,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -122,3 +128,38 @@ async def test_blank_query_or_bad_limit_returns_empty(monkeypatch):
     assert await search('   ', base_url='http://s.test') == []
     assert await search('q', limit=0, base_url='http://s.test') == []
     assert seen == []
+
+
+async def test_dedupes_on_normalised_url_and_truncates(monkeypatch):
+    body = {
+        'results': [
+            {'title': 'x' * 400, 'url': 'https://Example.com/a/', 'content': 'y' * 1500},
+            {'title': 'dup', 'url': 'https://example.com/a#section', 'content': 'dup'},
+            {'title': 'dup2', 'url': 'HTTPS://EXAMPLE.COM/a', 'content': 'dup'},
+            {'title': 'b', 'url': 'https://example.com/b', 'content': 'b'},
+            {'title': 'c', 'url': 'https://example.com/c', 'content': 'c'},
+        ]
+    }
+    use_transport(monkeypatch, lambda r: httpx.Response(200, json=body))
+    hits = await search('q', limit=2, base_url='http://s.test')
+    assert [h.url for h in hits] == ['https://Example.com/a/', 'https://example.com/b']
+    assert len(hits[0].title) == MAX_HIT_TITLE_CHARS == 300
+    assert len(hits[0].snippet) == MAX_HIT_SNIPPET_CHARS == 1000
+    assert url_key('https://Example.com/a/') == url_key('HTTPS://example.com/a#x')
+    assert url_key('https://example.com/a?x=1') != url_key('https://example.com/a?x=2')
+    assert url_key('https://example.com/') == url_key('https://example.com')
+
+
+@pytest.mark.parametrize('status', [403, 500])
+async def test_http_status_is_logged(monkeypatch, caplog, status):
+    use_transport(monkeypatch, lambda r: httpx.Response(status, text='nope'))
+    with caplog.at_level('WARNING', logger='research.search'):
+        assert await search('q', base_url='http://s.test') == []
+    assert f'http {status}' in caplog.text
+
+
+async def test_done_log_has_counts_in_message(monkeypatch, caplog):
+    use_transport(monkeypatch, lambda r: httpx.Response(200, json=results('https://a.com', 'x')))
+    with caplog.at_level('INFO', logger='research.search'):
+        await search('q', base_url='http://s.test')
+    assert 'search done: 2 raw, 1 kept' in caplog.text

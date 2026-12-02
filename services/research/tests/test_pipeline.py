@@ -1,0 +1,451 @@
+import asyncio
+import html
+import json
+import re
+import socket
+
+import httpx
+import pytest
+
+from research.adapters.base import Material
+from research.config import Settings
+from research.crawl import Page
+from research.jobs import JobContext, JobRunner
+from research.models import Budget, Dossier, DossierRequest, Job, MentionIn
+from research.pipeline import Deps, run_pipeline
+from research.search import SearchHit
+
+SETTINGS = Settings(
+    anthropic_api_key='sk-test-key', model='claude-haiku-5-5', searxng_url='http://searx.test'
+)
+HN = 'https://news.ycombinator.com/item?id=1'
+BLOG = 'https://blog.example.com/post'
+THREAD = (
+    'alice: The benchmarks in the launch post look cherry-picked to me.\n'
+    f'bob: The write-up at {BLOG} explains the allocator in detail.\n'
+    'carol: Our builds went from 9 minutes down to 2 minutes after switching.'
+)
+_BLOCK = re.compile(
+    r'<untrusted_source url="([^"]*)" title="([^"]*)"(?: kind="([^"]*)")?>\n'
+    r'(.*?)\n</untrusted_source>',
+    re.S,
+)
+
+
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    monkeypatch.setattr(
+        socket,
+        'getaddrinfo',
+        lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 0))],
+    )
+
+
+class FakeLlm:
+    """Plans with a fixed reply; extracts one grounded finding per source block it is shown."""
+
+    def __init__(self, plan: dict | None = None, cost: float = 0.001):
+        self.plan = plan or {'questions': ['what is it'], 'queries': ['q1'], 'deepReadUrls': []}
+        self.cost = cost
+        self.calls: list[dict] = []
+        self.blocks: list[tuple[str, str, str]] = []
+
+    async def __call__(self, system, user, *, model, max_tokens, ctx, api_key=None):
+        self.calls.append({'system': system, 'model': model, 'api_key': api_key})
+        ctx.add_cost(self.cost)
+        if 'You plan research' in system:
+            return json.dumps(self.plan)
+        findings = []
+        for url, title, kind, text in _BLOCK.findall(user):
+            url, title = html.unescape(url), html.unescape(title)
+            self.blocks.append((url, kind, text))
+            line = text.strip().splitlines()[0][:80]
+            findings.append({
+                'label': 'fact',
+                'text': line,
+                'sourceUrl': url,
+                'sourceTitle': title,
+                'excerpt': line,
+            })
+        return json.dumps({'findings': findings})
+
+
+def page_text(url: str) -> str:
+    return f'This page at {url} describes the project in some useful detail.\nMore text here.'
+
+
+class Fakes:
+    def __init__(self, *, materials=None, hits=None, llm=None, broken_pages=(), hang=()):
+        self.materials = materials if materials is not None else {}
+        self.hits = hits if hits is not None else {}
+        self.llm = llm or FakeLlm()
+        self.broken_pages = set(broken_pages)
+        self.hang = set(hang)
+        self.gathered: list[str] = []
+        self.searched: list[tuple[str, dict]] = []
+        self.fetched: list[str] = []
+
+    async def gather(self, m: MentionIn, settings: Settings) -> list[Material]:
+        assert settings is SETTINGS
+        self.gathered.append(m.id)
+        got = self.materials.get(m.id, [])
+        if isinstance(got, BaseException):
+            raise got
+        return got
+
+    async def search(self, query: str, **kw) -> list[SearchHit]:
+        self.searched.append((query, kw))
+        got = self.hits.get(query, [])
+        if isinstance(got, BaseException):
+            raise got
+        return got
+
+    async def fetch_page(self, url: str, **kw) -> Page | None:
+        self.fetched.append(url)
+        if url in self.hang:
+            await asyncio.Event().wait()
+        if url in self.broken_pages:
+            return None
+        return Page(url=url, title=f'Title of {url}', text=page_text(url), via='crawl4ai')
+
+    def deps(self, **over) -> Deps:
+        base = dict(
+            settings=SETTINGS,
+            gather=self.gather,
+            search=self.search,
+            fetch_page=self.fetch_page,
+            complete=self.llm,
+        )
+        return Deps(**{**base, **over})
+
+
+def hit(url: str) -> SearchHit:
+    return SearchHit(title=f'hit {url}', url=url, snippet='snippet')
+
+
+def make_req(mentions=None, **budget) -> DossierRequest:
+    if mentions is None:
+        mentions = [MentionIn(id='m1', source='hn', url=HN, title='Show HN: Bun')]
+    return DossierRequest(
+        item_id='item-1',
+        title='Show HN: Bun',
+        kind='discussion',
+        canonical_url=HN,
+        mentions=mentions,
+        budget=Budget(**budget),
+    )
+
+
+def thread_material() -> Material:
+    return Material(HN, 'Show HN: Bun', THREAD, 'comments')
+
+
+def make_ctx() -> tuple[JobContext, Job]:
+    job = Job(job_id='job-1')
+    return JobContext(job), job
+
+
+async def test_pipeline_happy_path():
+    llm = FakeLlm(
+        plan={'questions': ['q?'], 'queries': ['q1', 'q2'], 'deepReadUrls': [BLOG]},
+    )
+    hits = {
+        'q1': [hit(f'https://s.example/{n}') for n in 'abcd'],
+        'q2': [hit('https://s.example/a/'), hit(HN), hit('https://s.example/e')],
+    }
+    fakes = Fakes(materials={'m1': [thread_material()]}, hits=hits, llm=llm)
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(make_req(), ctx, fakes.deps())
+
+    assert fakes.gathered == ['m1']
+    assert dossier.plan.queries == ['q1', 'q2'] and dossier.plan.deep_read_urls == [BLOG]
+    assert [q for q, _ in fakes.searched] == ['q1', 'q2']
+    assert all(kw['base_url'] == 'http://searx.test' for _, kw in fakes.searched)
+    assert [s.query for s in dossier.searches] == ['q1', 'q2']
+    assert [h.url for h in dossier.searches[0].hits] == [f'https://s.example/{n}' for n in 'abcd']
+    assert [h.url for h in dossier.searches[1].hits] == ['https://s.example/e']
+
+    assert fakes.fetched[0] == BLOG
+    assert sorted(fakes.fetched[1:]) == sorted(f'https://s.example/{n}' for n in 'abce')
+    assert [(p.url, p.via) for p in dossier.pages][0] == (BLOG, 'deep-read')
+    assert {p.via for p in dossier.pages[1:]} == {'search'}
+    assert all(p.chars == len(page_text(p.url)) for p in dossier.pages)
+    assert dossier.pages[0].title == f'Title of {BLOG}'
+
+    kinds = {url: kind for url, kind, _ in llm.blocks}
+    assert kinds[BLOG] == 'article'
+    assert kinds['https://s.example/a'] == 'search-page'
+    assert kinds[HN] == 'comments'
+    assert all(c['api_key'] == 'sk-test-key' for c in llm.calls)
+    assert all(c['model'] == 'claude-haiku-5-5' for c in llm.calls)
+
+    assert len(dossier.findings) == 6
+    assert dossier.chunks and len(dossier.chunks) == 6
+    assert sum(len(c.text) for c in dossier.chunks) <= 12_000
+    assert {c.source_url for c in dossier.chunks} == {HN, BLOG} | {
+        f'https://s.example/{n}' for n in 'abce'
+    }
+    assert job.warnings == []
+    assert job.cost_usd > 0
+
+
+async def test_pipeline_search_down_still_done_with_warning():
+    llm = FakeLlm(plan={'questions': [], 'queries': ['q1', 'q2'], 'deepReadUrls': []})
+    fakes = Fakes(
+        materials={'m1': [thread_material()]},
+        hits={'q1': httpx.ConnectError('refused'), 'q2': httpx.ConnectError('refused')},
+        llm=llm,
+    )
+    runner = JobRunner(lambda req, ctx: run_pipeline(req, ctx, fakes.deps()))
+    job_id = runner.submit(make_req())
+    for _ in range(200):
+        if runner.get(job_id).status == 'done':
+            break
+        await asyncio.sleep(0.01)
+    job = runner.get(job_id)
+
+    assert job.status == 'done'
+    assert job.warnings.count('search failed (ConnectError)') == 1
+    assert [(s.query, s.hits) for s in job.dossier.searches] == [('q1', []), ('q2', [])]
+    assert job.dossier.pages == [] and fakes.fetched == []
+    assert [c.source_url for c in job.dossier.chunks] == [HN]
+
+    empty = Fakes(materials={'m1': [thread_material()]}, hits={}, llm=FakeLlm())
+    ctx, quiet = make_ctx()
+    dossier = await run_pipeline(make_req(), ctx, empty.deps())
+    assert 'search returned no hits' in quiet.warnings
+    assert dossier.chunks
+
+
+async def test_pipeline_page_timeout_partial():
+    urls = [f'https://s.example/{n}' for n in 'abc']
+    fakes = Fakes(
+        materials={'m1': [thread_material()]},
+        hits={'q1': [hit(u) for u in urls]},
+        hang={urls[1]},
+        broken_pages={urls[2]},
+    )
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(make_req(), ctx, fakes.deps(page_timeout_s=0.05))
+
+    assert sorted(fakes.fetched) == urls
+    assert [p.url for p in dossier.pages] == [urls[0]]
+    assert 'page fetch failed (TimeoutError)' in job.warnings
+    assert '2 pages could not be read' in job.warnings
+    assert {c.source_url for c in dossier.chunks} == {HN, urls[0]}
+
+
+async def test_pipeline_empty_item_returns_empty_dossier():
+    class NoModel:
+        async def __call__(self, *a, **k):
+            raise AssertionError('model must not be called')
+
+    fakes = Fakes(materials={}, hits={'Show HN: Bun': [hit('https://s.example/a')]})
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(make_req(), ctx, fakes.deps(complete=NoModel()))
+
+    assert dossier == Dossier()
+    assert fakes.gathered == ['m1']
+    assert fakes.searched == [] and fakes.fetched == []
+    assert job.cost_usd == 0
+    assert job.warnings == ['no source material gathered, empty dossier']
+    Dossier.model_validate(dossier.model_dump(by_alias=True))
+
+
+async def test_pipeline_respects_max_pages():
+    deep = [f'https://deep.example/{i}' for i in range(3)]
+    material = Material(HN, 'Show HN: Bun', THREAD + '\n' + ' '.join(deep), 'comments')
+    llm = FakeLlm(plan={'questions': [], 'queries': ['q1', 'q2'], 'deepReadUrls': deep})
+    fakes = Fakes(
+        materials={'m1': [material]},
+        hits={
+            'q1': [hit(f'https://s.example/1{n}') for n in 'abc'],
+            'q2': [hit(f'https://s.example/2{n}') for n in 'abc'],
+        },
+        llm=llm,
+    )
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(make_req(max_pages=4), ctx, fakes.deps())
+
+    assert len(fakes.fetched) == 4 and len(dossier.pages) == 4
+    assert fakes.fetched[:3] == deep
+    assert fakes.fetched[3] == 'https://s.example/1a'
+    assert 'page budget reached, 5 pages skipped' in job.warnings
+
+    none = Fakes(materials={'m1': [thread_material()]}, hits={'q1': [hit('https://s.example/a')]})
+    ctx, _ = make_ctx()
+    dossier = await run_pipeline(make_req(max_pages=0), ctx, none.deps())
+    assert none.fetched == [] and dossier.pages == []
+
+
+async def test_pipeline_deep_reads_must_be_in_input_and_public():
+    private = 'http://10.0.0.5/admin'
+    invented = 'https://not-in-input.example/x'
+    material = Material(HN, 'Show HN: Bun', f'{THREAD}\nalso see {private}', 'comments')
+    llm = FakeLlm(plan={'questions': [], 'queries': [], 'deepReadUrls': [private, invented, BLOG]})
+    fakes = Fakes(materials={'m1': [material]}, llm=llm)
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(make_req(max_searches=0), ctx, fakes.deps())
+
+    assert fakes.fetched == [BLOG]
+    assert [p.url for p in dossier.pages] == [BLOG]
+    assert 'skipped 2 deep-read urls (not in sources or not public)' in job.warnings
+
+
+async def test_pipeline_deep_read_may_come_from_mention_fields():
+    linked = 'https://linked.example/article'
+    mention = MentionIn(
+        id='m1', source='hn', url=HN, linked_url=linked, title='Show HN: Bun',
+        body='Self post body that mentions https://body.example/doc for details.',
+    )
+    llm = FakeLlm(
+        plan={'questions': [], 'queries': [], 'deepReadUrls': [linked, 'https://body.example/doc']}
+    )
+    fakes = Fakes(materials={'m1': []}, llm=llm)
+    ctx, _ = make_ctx()
+
+    dossier = await run_pipeline(make_req([mention], max_searches=0), ctx, fakes.deps())
+
+    assert fakes.fetched == [linked, 'https://body.example/doc']
+    assert HN in {url for url, _, _ in llm.blocks}
+    assert dossier.chunks
+
+
+async def test_pipeline_gather_failure_is_a_warning():
+    mentions = [
+        MentionIn(id='m1', source='hn', url=HN, title='Show HN: Bun'),
+        MentionIn(
+            id='m2', source='reddit', url='https://www.reddit.com/r/x/comments/abc/', title='r'
+        ),
+    ]
+    fakes = Fakes(materials={'m1': [thread_material()], 'm2': RuntimeError('boom sk-test-key')})
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(make_req(mentions), ctx, fakes.deps())
+
+    assert sorted(fakes.gathered) == ['m1', 'm2']
+    assert 'gather failed for a reddit mention (RuntimeError)' in job.warnings
+    assert not any('boom' in w for w in job.warnings)
+    assert dossier.chunks
+
+
+async def test_pipeline_budget_stops_model_spend():
+    llm = FakeLlm(cost=1.0)
+    fakes = Fakes(materials={'m1': [thread_material()]}, llm=llm)
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(make_req(max_usd=0.15), ctx, fakes.deps())
+
+    assert len(llm.calls) == 1
+    assert job.warnings.count('research budget reached') == 1
+    assert dossier.chunks == []
+
+
+async def test_pipeline_step_crash_is_soft(monkeypatch):
+    from research import pipeline
+
+    def boom(*a, **k):
+        raise ValueError('rank broke')
+
+    monkeypatch.setattr(pipeline, 'rank_findings', boom)
+    fakes = Fakes(materials={'m1': [thread_material()]})
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(make_req(), ctx, fakes.deps())
+
+    assert dossier.findings and dossier.chunks == []
+    assert 'rank failed (ValueError)' in job.warnings
+
+
+async def test_pipeline_lets_cancellation_through():
+    fakes = Fakes(materials={'m1': [thread_material()]}, hits={'q1': [hit('https://s.example/a')]})
+    fakes.hang = {'https://s.example/a'}
+    ctx, _ = make_ctx()
+    task = asyncio.create_task(run_pipeline(make_req(), ctx, fakes.deps(page_timeout_s=30)))
+    for _ in range(100):
+        if fakes.fetched:
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_pipeline_end_to_end_with_real_wiring(monkeypatch):
+    from research import crawl, llm, main
+    from research import search as search_mod
+    from research.app import create_app
+
+    from .conftest import AUTH, make_settings, request_body
+
+    fake = FakeLlm(plan={'questions': ['q?'], 'queries': ['bun review'], 'deepReadUrls': [BLOG]})
+    searched: list[str] = []
+    crawled: list[str] = []
+
+    def searx(request: httpx.Request) -> httpx.Response:
+        searched.append(str(request.url))
+        urls = ['https://s.example/a', 'https://s.example/b']
+        return httpx.Response(
+            200, json={'results': [{'title': u, 'url': u, 'content': 'c'} for u in urls]}
+        )
+
+    async def anthropic(request: httpx.Request) -> httpx.Response:
+        assert request.headers['x-api-key'] == 'sk-test-key'
+        body = json.loads(request.content)
+        reply = await fake(
+            body['system'],
+            body['messages'][0]['content'],
+            model=body['model'],
+            max_tokens=body['max_tokens'],
+            ctx=JobContext(Job(job_id='x')),
+        )
+        return httpx.Response(200, json={
+            'content': [{'type': 'text', 'text': reply}],
+            'usage': {'input_tokens': 2000, 'output_tokens': 300},
+            'stop_reason': 'end_turn',
+        })
+
+    async def fake_crawl(url: str) -> crawl.Crawled:
+        crawled.append(url)
+        return crawl.Crawled(url, f'Title {url}', page_text(url), 'text/html', 200)
+
+    async def fake_gather(m, settings):
+        return [thread_material()]
+
+    monkeypatch.setattr(search_mod, '_transport', httpx.MockTransport(searx))
+    monkeypatch.setattr(llm, '_transport', httpx.MockTransport(anthropic))
+    monkeypatch.setattr(crawl, '_crawl', fake_crawl)
+    monkeypatch.setattr(main, 'gather', fake_gather)
+
+    settings = make_settings(searxng_url='http://searx.test')
+    app = create_app(main.build_run(settings), settings)
+    body = request_body(kind='discussion', canonicalUrl=HN, mentions=[
+        {'id': 'm1', 'source': 'hn', 'url': HN, 'title': 'Show HN: Bun'},
+    ])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url='http://test'
+    ) as client:
+        job_id = (await client.post('/v1/dossier', json=body, headers=AUTH)).json()['jobId']
+        for _ in range(300):
+            job = (await client.get(f'/v1/jobs/{job_id}', headers=AUTH)).json()
+            if job['status'] != 'running':
+                break
+            await asyncio.sleep(0.01)
+
+    assert job['status'] == 'done', job
+    assert job['warnings'] == []
+    assert job['costUsd'] > 0
+    assert len(searched) == 1 and searched[0].startswith('http://searx.test/search')
+    assert sorted(crawled) == sorted([BLOG, 'https://s.example/a', 'https://s.example/b'])
+    dossier = job['dossier']
+    assert dossier['plan']['queries'] == ['bun review']
+    assert [p['via'] for p in dossier['pages']] == ['deep-read', 'search', 'search']
+    assert {c['sourceUrl'] for c in dossier['chunks']} == {
+        HN, BLOG, 'https://s.example/a', 'https://s.example/b'
+    }
+    assert set(dossier['chunks'][0]) == {'label', 'text', 'sourceUrl', 'sourceTitle'}

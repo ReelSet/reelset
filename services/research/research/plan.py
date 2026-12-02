@@ -153,6 +153,7 @@ async def make_plan(
     ctx: JobContext,
     *,
     settings: Settings | None = None,
+    complete: llm.CompleteFn | None = None,
 ) -> Plan:
     settings = settings or Settings.from_env()
     fallback = Plan(queries=default_queries(req))
@@ -167,7 +168,7 @@ async def make_plan(
         max_questions=MAX_QUESTIONS, query_range=query_range, max_pages=max_pages
     )
     try:
-        reply = await llm.complete(
+        reply = await (complete or llm.complete)(
             system,
             _user_prompt(req, have),
             model=settings.model,

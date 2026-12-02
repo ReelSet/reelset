@@ -173,6 +173,7 @@ async def extract_findings(
     ctx: JobContext,
     *,
     settings: Settings | None = None,
+    complete: llm.CompleteFn | None = None,
 ) -> list[Finding]:
     settings = settings or Settings.from_env()
     batches = _batches(materials)
@@ -182,7 +183,7 @@ async def extract_findings(
     async def call(user: str) -> str | None:
         if ctx.spent_usd >= req.budget.max_usd:
             return None
-        return await llm.complete(
+        return await (complete or llm.complete)(
             SYSTEM,
             user,
             model=settings.model,

@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from research.config import MAX_BUDGET_USD, MAX_EXTRA_TEXTS, MAX_REQUEST_MENTIONS, MAX_TEXT_CHARS
 from research.models import Dossier, DossierChunk, DossierRequest
 from research.jobs import JobContext
 
@@ -128,3 +129,90 @@ async def test_busy_returns_429(make_client):
 async def test_unknown_job_404(make_client):
     r = await make_client().get('/v1/jobs/nope', headers=AUTH)
     assert r.status_code == 404
+
+
+def mention(**over) -> dict:
+    return {**request_body()['mentions'][0], **over}
+
+
+@pytest.mark.parametrize(
+    'budget',
+    [
+        {'maxUsd': 0},
+        {'maxUsd': -0.1},
+        {'maxUsd': MAX_BUDGET_USD + 0.01},
+        {'maxUsd': 'nan'},
+        {'maxSearches': -1},
+        {'maxSearches': 9},
+        {'maxPages': -1},
+        {'maxPages': 21},
+        {'targetChars': 1999},
+        {'targetChars': 30001},
+    ],
+)
+async def test_budget_out_of_range_rejected(make_client, budget):
+    client = make_client()
+    r = await client.post('/v1/dossier', json=request_body(budget=budget), headers=AUTH)
+    assert r.status_code == 422
+
+
+async def test_budget_edges_accepted(make_client):
+    seen = {}
+
+    async def run(req: DossierRequest, ctx: JobContext) -> Dossier:
+        seen['budget'] = req.budget
+        return Dossier()
+
+    client = make_client(run)
+    for budget in (
+        {'maxUsd': MAX_BUDGET_USD, 'maxSearches': 8, 'maxPages': 20, 'targetChars': 30000},
+        {'maxUsd': 0.001, 'maxSearches': 0, 'maxPages': 0, 'targetChars': 2000},
+    ):
+        r = await client.post('/v1/dossier', json=request_body(budget=budget), headers=AUTH)
+        assert r.status_code == 202
+        await wait_for(client, r.json()['jobId'], 'done')
+        assert seen['budget'].model_dump(by_alias=True) == budget
+
+
+async def test_request_size_caps(make_client):
+    client = make_client()
+    long = 'x' * (MAX_TEXT_CHARS + 1)
+    too_big = [
+        request_body(mentions=[mention(id=f'm{i}') for i in range(MAX_REQUEST_MENTIONS + 1)]),
+        request_body(title=long),
+        request_body(mentions=[mention(title=long)]),
+        request_body(mentions=[mention(body=long)]),
+        request_body(mentions=[mention(extraTexts=['ok', long])]),
+        request_body(mentions=[mention(extraTexts=['t'] * (MAX_EXTRA_TEXTS + 1))]),
+    ]
+    for body in too_big:
+        assert (await client.post('/v1/dossier', json=body, headers=AUTH)).status_code == 422
+
+    at_cap = request_body(
+        title='x' * MAX_TEXT_CHARS,
+        mentions=[mention(id=f'm{i}') for i in range(MAX_REQUEST_MENTIONS - 1)]
+        + [mention(body='x' * MAX_TEXT_CHARS, extraTexts=['x' * MAX_TEXT_CHARS])],
+    )
+    assert (await client.post('/v1/dossier', json=at_cap, headers=AUTH)).status_code == 202
+
+
+async def test_warnings_on_the_wire_are_redacted(make_client):
+    async def run(req: DossierRequest, ctx: JobContext) -> Dossier:
+        ctx.warn('github said: bad credentials s3cret / sk-test-key')
+        return Dossier()
+
+    client = make_client(run)
+    r = await client.post('/v1/dossier', json=request_body(), headers=AUTH)
+    job = await wait_for(client, r.json()['jobId'], 'done')
+    assert job['warnings'] == ['github said: bad credentials [redacted] / [redacted]']
+
+
+async def test_app_applies_job_timeout(make_client):
+    async def hang(req, ctx):
+        await asyncio.sleep(30)
+        return Dossier()
+
+    client = make_client(hang, job_timeout_s=0.05)
+    r = await client.post('/v1/dossier', json=request_body(), headers=AUTH)
+    job = await wait_for(client, r.json()['jobId'], 'failed')
+    assert job['error'] == 'timeout' and job['dossier'] is None

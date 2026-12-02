@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -8,6 +8,14 @@ from .config import (
     DEFAULT_MAX_SEARCHES,
     DEFAULT_MAX_USD,
     DEFAULT_TARGET_CHARS,
+    MAX_BUDGET_USD,
+    MAX_EXTRA_TEXTS,
+    MAX_PAGES_CEILING,
+    MAX_REQUEST_MENTIONS,
+    MAX_SEARCHES_CEILING,
+    MAX_TARGET_CHARS,
+    MAX_TEXT_CHARS,
+    MIN_TARGET_CHARS,
 )
 
 Kind = Literal['article', 'repo', 'discussion', 'video', 'paper']
@@ -19,11 +27,14 @@ class Camel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
 
+Text = Annotated[str, Field(max_length=MAX_TEXT_CHARS)]
+
+
 class Budget(Camel):
-    max_usd: float = DEFAULT_MAX_USD
-    max_searches: int = DEFAULT_MAX_SEARCHES
-    max_pages: int = DEFAULT_MAX_PAGES
-    target_chars: int = DEFAULT_TARGET_CHARS
+    max_usd: float = Field(DEFAULT_MAX_USD, gt=0, le=MAX_BUDGET_USD, allow_inf_nan=False)
+    max_searches: int = Field(DEFAULT_MAX_SEARCHES, ge=0, le=MAX_SEARCHES_CEILING)
+    max_pages: int = Field(DEFAULT_MAX_PAGES, ge=0, le=MAX_PAGES_CEILING)
+    target_chars: int = Field(DEFAULT_TARGET_CHARS, ge=MIN_TARGET_CHARS, le=MAX_TARGET_CHARS)
 
 
 class MentionIn(Camel):
@@ -31,19 +42,19 @@ class MentionIn(Camel):
     source: Source
     url: str
     linked_url: str | None = None
-    title: str
-    body: str | None = None
-    extra_texts: list[str] = Field(default_factory=list)
+    title: Text
+    body: Text | None = None
+    extra_texts: list[Text] = Field(default_factory=list, max_length=MAX_EXTRA_TEXTS)
     score: int | None = None
     num_comments: int | None = None
 
 
 class DossierRequest(Camel):
     item_id: str
-    title: str
+    title: Text
     kind: Kind
     canonical_url: str
-    mentions: list[MentionIn] = Field(default_factory=list)
+    mentions: list[MentionIn] = Field(default_factory=list, max_length=MAX_REQUEST_MENTIONS)
     budget: Budget = Field(default_factory=Budget)
 
 

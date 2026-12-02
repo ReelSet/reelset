@@ -105,7 +105,7 @@ async def test_plan_caps_queries_at_six(monkeypatch):
     reply = json.dumps({'queries': [f'q{i}' for i in range(10)]})
     fake(monkeypatch, reply)
     ctx, _ = make_ctx()
-    plan = await make_plan(make_req(max_searches=20), [], ctx, settings=SETTINGS)
+    plan = await make_plan(make_req(max_searches=8), [], ctx, settings=SETTINGS)
     assert plan.queries == [f'q{i}' for i in range(6)]
 
 
@@ -310,7 +310,7 @@ async def test_extract_batches_sequentially_under_char_limit(monkeypatch):
     big = [mat(f'https://ex.com/{i}', f'chunk {i} ' + 'y' * 7_990) for i in range(7)]
     f = fake(monkeypatch)
     ctx, _ = make_ctx()
-    await extract_findings(make_req(max_usd=100), big, ctx, settings=SETTINGS)
+    await extract_findings(make_req(max_usd=1.0), big, ctx, settings=SETTINGS)
     assert len(f.calls) >= 3
     for call in f.calls:
         bodies = re.findall(r'<untrusted_source[^>]*>\n(.*?)\n</untrusted_source>', call['user'],

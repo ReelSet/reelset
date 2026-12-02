@@ -20,7 +20,7 @@ def is_authorized(token: str, header: str | None) -> bool:
 
 def create_app(run: RunFn, settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    runner = JobRunner(run, settings.max_running, settings.secrets)
+    runner = JobRunner(run, settings.max_running, settings.secrets, settings.job_timeout_s)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

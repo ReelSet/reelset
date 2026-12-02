@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import weakref
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import httpx
@@ -20,6 +21,10 @@ MAX_JSON_ATTEMPTS = 50
 
 # tests swap this for an httpx.MockTransport
 _transport: httpx.AsyncBaseTransport | None = None
+
+
+# complete(system, user, *, model, max_tokens, ctx, api_key) -> Completion
+CompleteFn = Callable[..., Awaitable[str]]
 
 
 class LlmError(RuntimeError):

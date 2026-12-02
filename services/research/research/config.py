@@ -7,6 +7,14 @@ DEFAULT_MODEL = 'claude-haiku-5-5'
 MAX_FINISHED_JOBS = 200
 MAX_REQUEST_MENTIONS = 50
 MAX_TEXT_CHARS = 200_000
+MAX_EXTRA_TEXTS = 200
+JOB_TIMEOUT_S = 600
+
+MAX_BUDGET_USD = 1.0
+MAX_SEARCHES_CEILING = 8
+MAX_PAGES_CEILING = 20
+MIN_TARGET_CHARS = 2_000
+MAX_TARGET_CHARS = 30_000
 
 DEFAULT_MAX_USD = 0.15
 DEFAULT_MAX_SEARCHES = 4
@@ -26,6 +34,7 @@ class Settings:
     searxng_url: str = DEFAULT_SEARXNG_URL
     model: str = DEFAULT_MODEL
     max_running: int = 1
+    job_timeout_s: float = JOB_TIMEOUT_S
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> 'Settings':
@@ -37,6 +46,7 @@ class Settings:
             searxng_url=e.get('SEARXNG_URL') or DEFAULT_SEARXNG_URL,
             model=e.get('RESEARCH_MODEL') or DEFAULT_MODEL,
             max_running=_positive_int(e.get('MAX_RUNNING'), 1),
+            job_timeout_s=_positive_int(e.get('JOB_TIMEOUT_S'), JOB_TIMEOUT_S),
         )
 
     @property

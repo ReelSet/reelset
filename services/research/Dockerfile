@@ -26,5 +26,4 @@ USER app
 
 EXPOSE 8088
 
-# Placeholder: research/main.py (the uvicorn entrypoint that builds the app) is added in Task 7.
 CMD ["python", "-m", "research.main"]
