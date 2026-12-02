@@ -1,0 +1,124 @@
+import json
+import socket
+
+import httpx
+import pytest
+
+from research import search as search_mod
+from research.search import SearchHit, search
+
+
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    monkeypatch.setattr(
+        socket,
+        'getaddrinfo',
+        lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 0))],
+    )
+
+
+def use_transport(monkeypatch, handler):
+    seen: list[httpx.Request] = []
+
+    def wrapped(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return handler(request)
+
+    monkeypatch.setattr(search_mod, '_transport', httpx.MockTransport(wrapped))
+    return seen
+
+
+def results(*urls: str) -> dict:
+    return {
+        'results': [
+            {'title': f'T{i}', 'url': u, 'content': f'snippet {i}'} for i, u in enumerate(urls)
+        ]
+    }
+
+
+async def test_parses_results_and_limits(monkeypatch):
+    urls = [f'https://example.com/{i}' for i in range(5)]
+    seen = use_transport(monkeypatch, lambda r: httpx.Response(200, json=results(*urls)))
+
+    hits = await search('rust async', limit=3, base_url='http://searx.test:8080')
+
+    assert hits == [SearchHit(title=f'T{i}', url=urls[i], snippet=f'snippet {i}') for i in range(3)]
+    req = seen[0]
+    assert req.url.host == 'searx.test'
+    assert req.url.path == '/search'
+    assert req.url.params['q'] == 'rust async'
+    assert req.url.params['format'] == 'json'
+
+
+async def test_uses_settings_url_by_default(monkeypatch):
+    monkeypatch.setenv('SEARXNG_URL', 'http://from-env.test:9')
+    seen = use_transport(monkeypatch, lambda r: httpx.Response(200, json=results()))
+    await search('q')
+    assert seen[0].url.host == 'from-env.test'
+
+
+async def test_drops_private_urls(monkeypatch):
+    use_transport(
+        monkeypatch,
+        lambda r: httpx.Response(
+            200,
+            json=results(
+                'http://169.254.169.254/latest/meta-data',
+                'http://localhost:8080/admin',
+                'https://example.com/ok',
+                'ftp://example.com/file',
+            ),
+        ),
+    )
+    hits = await search('q', base_url='http://s.test')
+    assert [h.url for h in hits] == ['https://example.com/ok']
+
+
+async def test_missing_fields_are_tolerated(monkeypatch):
+    body = {
+        'results': [
+            {'url': 'https://example.com/a'},
+            {'title': 'no url'},
+            'garbage',
+            {'title': None, 'url': 'https://example.com/b', 'content': None},
+        ]
+    }
+    use_transport(monkeypatch, lambda r: httpx.Response(200, json=body))
+    hits = await search('q', base_url='http://s.test')
+    assert [(h.title, h.url, h.snippet) for h in hits] == [
+        ('', 'https://example.com/a', ''),
+        ('', 'https://example.com/b', ''),
+    ]
+
+
+async def test_http_error_returns_empty(monkeypatch):
+    use_transport(monkeypatch, lambda r: httpx.Response(500, text='boom'))
+    assert await search('q', base_url='http://s.test') == []
+
+
+async def test_transport_error_returns_empty(monkeypatch):
+    def boom(request):
+        raise httpx.ConnectError('refused', request=request)
+
+    use_transport(monkeypatch, boom)
+    assert await search('q', base_url='http://s.test') == []
+
+
+async def test_bad_json_returns_empty(monkeypatch):
+    use_transport(monkeypatch, lambda r: httpx.Response(200, text='<html>not json</html>'))
+    assert await search('q', base_url='http://s.test') == []
+
+
+@pytest.mark.parametrize('payload', [[], 'x', {'results': 'nope'}, {'other': 1}])
+async def test_unexpected_shape_returns_empty(monkeypatch, payload):
+    use_transport(
+        monkeypatch, lambda r: httpx.Response(200, content=json.dumps(payload).encode())
+    )
+    assert await search('q', base_url='http://s.test') == []
+
+
+async def test_blank_query_or_bad_limit_returns_empty(monkeypatch):
+    seen = use_transport(monkeypatch, lambda r: httpx.Response(200, json=results('https://a.com')))
+    assert await search('   ', base_url='http://s.test') == []
+    assert await search('q', limit=0, base_url='http://s.test') == []
+    assert seen == []

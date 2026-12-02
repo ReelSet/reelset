@@ -1,0 +1,32 @@
+services:
+  research-api:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SEARXNG_URL: http://searxng:8080
+    ports:
+      - '127.0.0.1:8088:8088'
+    shm_size: 1gb
+    depends_on:
+      - searxng
+    networks:
+      - research
+    restart: unless-stopped
+
+  searxng:
+    image: searxng/searxng:latest
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-replace-me-set-SEARXNG_SECRET-in-dotenv}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    expose:
+      - '8080'
+    networks:
+      - research
+    restart: unless-stopped
+
+networks:
+  research:
+    driver: bridge

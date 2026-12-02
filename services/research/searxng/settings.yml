@@ -1,0 +1,23 @@
+use_default_settings: true
+
+general:
+  instance_name: reelset-research-searxng
+  debug: false
+
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json
+
+server:
+  bind_address: '0.0.0.0'
+  port: 8080
+  # Overridden at runtime by the SEARXNG_SECRET env var (see .env.example); this value is a
+  # placeholder only and must never hold a real secret.
+  secret_key: 'placeholder-overridden-by-SEARXNG_SECRET-env'
+  # Requests come from research-api over the internal compose network, so the bot-protection
+  # limiter (which also needs a valkey/redis) is off. The service is never published to the host.
+  limiter: false
+  public_instance: false
+  image_proxy: false
