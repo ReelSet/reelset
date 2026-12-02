@@ -1,7 +1,8 @@
 import asyncio
+import contextlib
 import logging
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from research.safety import UnsafeUrl, assert_public_url
 
@@ -10,6 +11,7 @@ log = logging.getLogger('research.crawl')
 MAX_PAGE_BYTES = 2_000_000
 MAX_CONCURRENT_CRAWLS = 2
 TEXT_TYPES = ('text/', 'application/xhtml', 'application/xml')
+WS_SCHEMES = {'ws': 'http', 'wss': 'https'}
 
 _slots = asyncio.Semaphore(MAX_CONCURRENT_CRAWLS)
 
@@ -31,10 +33,72 @@ class Crawled:
     status: int | None
 
 
+def _host(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or ''
+    except ValueError:
+        return ''
+
+
+async def guard_request(route) -> None:
+    host = ''
+    try:
+        url = route.request.url
+        host = _host(url)
+        if not (url.startswith('data:') or url == 'about:blank'):
+            await asyncio.to_thread(assert_public_url, url)
+        await route.continue_()
+        return
+    except UnsafeUrl as e:
+        log.warning('browser request blocked: %s', e, extra={'host': host})
+    except Exception as e:
+        log.warning('browser request guard error: %s', type(e).__name__, extra={'host': host})
+    with contextlib.suppress(Exception):
+        await route.abort('blockedbyclient')
+
+
+def _ws_as_http(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in WS_SCHEMES:
+        raise UnsafeUrl('scheme not allowed')
+    return urlunsplit(parts._replace(scheme=WS_SCHEMES[parts.scheme.lower()]))
+
+
+async def guard_websocket(ws) -> None:
+    host = ''
+    try:
+        url = ws.url
+        host = _host(url)
+        await asyncio.to_thread(assert_public_url, _ws_as_http(url))
+        ws.connect_to_server()
+        return
+    except UnsafeUrl as e:
+        log.warning('browser websocket blocked: %s', e, extra={'host': host})
+    except Exception as e:
+        log.warning('browser websocket guard error: %s', type(e).__name__, extra={'host': host})
+    with contextlib.suppress(Exception):
+        await ws.close()
+
+
+def _any_url(url: str) -> bool:
+    return True
+
+
+async def install_guard(page, context=None, **_):
+    # Chromium follows redirects and loads subresources itself; checking only the input and final
+    # URL would miss them, so every request and websocket the browser opens passes the URL guard.
+    target = context if context is not None else page
+    await target.route('**/*', guard_request)
+    await target.route_web_socket(_any_url, guard_websocket)
+    return page
+
+
 async def _crawl(url: str) -> Crawled:
     from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
 
-    async with AsyncWebCrawler(config=BrowserConfig(headless=True)) as crawler:
+    crawler = AsyncWebCrawler(config=BrowserConfig(headless=True))
+    crawler.crawler_strategy.set_hook('on_page_context_created', install_guard)
+    async with crawler:
         res = await crawler.arun(
             url=url, config=CrawlerRunConfig(cache_mode=CacheMode.BYPASS, page_timeout=30_000)
         )
