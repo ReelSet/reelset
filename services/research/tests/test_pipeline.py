@@ -496,7 +496,9 @@ async def test_pipeline_end_to_end_with_real_wiring(monkeypatch):
     assert {c['sourceUrl'] for c in dossier['chunks']} == {
         HN, BLOG, 'https://s.example/a', 'https://s.example/b'
     }
-    assert set(dossier['chunks'][0]) == {'label', 'text', 'sourceUrl', 'sourceTitle'}
+    assert set(dossier['chunks'][0]) == {'label', 'text', 'sourceUrl', 'sourceTitle', 'excerpt'}
+    by_text = {f['text']: f['excerpt'] for f in dossier['findings']}
+    assert all(c['excerpt'] == by_text[c['text']] for c in dossier['chunks'])
 
 
 async def test_pipeline_shared_linked_url_is_gathered_once(monkeypatch):

@@ -3,7 +3,9 @@ from research.rank import PRIORITY, rank_findings
 
 
 def f(label: str, text: str, url: str = 'https://a.example/x', title: str = 'A') -> Finding:
-    return Finding(label=label, text=text, source_url=url, source_title=title, excerpt=text)
+    return Finding(
+        label=label, text=text, source_url=url, source_title=title, excerpt=f'verbatim: {text}'
+    )
 
 
 def test_rank_priority_and_cap():
@@ -30,6 +32,7 @@ def test_rank_priority_and_cap():
         text='Critics say the benchmarks are cherry-picked.',
         source_url='https://k.example',
         source_title='A',
+        excerpt='verbatim: Critics say the benchmarks are cherry-picked.',
     )
     assert sum(1 for c in chunks if c.text.casefold().strip().startswith('it is written')) == 1
 
@@ -66,3 +69,17 @@ def test_rank_diversity_three_per_source():
     first_five = sum(len(c.text) for c in chunks[:5])
     tight = rank_findings(findings, target_chars=first_five)
     assert [c.source_url for c in tight] == [a, a, a, 'https://b.example', 'https://c.example']
+
+
+def test_chunk_carries_the_findings_verbatim_excerpt():
+    finding = Finding(
+        label='number',
+        text='Builds got about four times faster.',
+        source_url='https://n.example',
+        source_title='N',
+        excerpt='builds went from 9 minutes down to 2 minutes',
+    )
+    [chunk] = rank_findings([finding], target_chars=1000)
+    assert chunk.excerpt == 'builds went from 9 minutes down to 2 minutes'
+    assert chunk.text == 'Builds got about four times faster.'
+    assert chunk.model_dump(by_alias=True)['excerpt'] == finding.excerpt

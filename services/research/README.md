@@ -47,6 +47,14 @@ tag; bump it deliberately and re-check that it boots and answers JSON searches.
 The container runs `python -m research.main`, which starts uvicorn on `0.0.0.0:$PORT` (default 8088) inside the container with the real pipeline. `JOB_TIMEOUT_S` (default 600) caps one job; a
 timed-out job ends `failed` with error `timeout`.
 
+## Dossier chunks
+
+Each chunk in `dossier.chunks` carries `label`, `text`, `sourceUrl`, `sourceTitle` and
+`excerpt`. Only `excerpt` is verified: it is a verbatim quote that the extractor checked against
+the source text. `text` is the model's paraphrase of that quote and can add details the excerpt
+does not contain, so treat it as unverified and review it against the excerpt before using it as
+fact.
+
 ## Tests
 
 ```

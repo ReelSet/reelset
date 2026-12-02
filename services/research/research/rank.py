@@ -53,7 +53,11 @@ def rank_findings(findings: list[Finding], target_chars: int) -> list[DossierChu
         used += len(f.text)
         chunks.append(
             DossierChunk(
-                label=f.label, text=f.text, source_url=f.source_url, source_title=f.source_title
+                label=f.label,
+                text=f.text,
+                source_url=f.source_url,
+                source_title=f.source_title,
+                excerpt=f.excerpt,
             )
         )
     return chunks

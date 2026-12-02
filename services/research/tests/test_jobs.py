@@ -51,7 +51,7 @@ async def test_job_timeout_fails_without_partial_dossier():
         ctx.warn('partial work done')
         reached.set()
         await asyncio.sleep(30)
-        chunk = DossierChunk(label='fact', text='t', source_url='u', source_title='s')
+        chunk = DossierChunk(label='fact', text='t', source_url='u', source_title='s', excerpt='e')
         return Dossier(chunks=[chunk])
 
     runner = JobRunner(slow, timeout_s=0.05)

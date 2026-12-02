@@ -92,9 +92,11 @@ class Finding(Camel):
 
 class DossierChunk(Camel):
     label: str
+    # the model's paraphrase; only `excerpt` is checked verbatim against the source
     text: str
     source_url: str
     source_title: str
+    excerpt: str
 
 
 class Dossier(Camel):

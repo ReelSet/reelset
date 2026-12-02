@@ -62,7 +62,9 @@ async def test_request_defaults_and_cost_and_warnings(make_client):
         seen['budget'] = req.budget
         seen['item'] = req.item_id
         return Dossier(
-            chunks=[DossierChunk(label='L', text='t', source_url='u', source_title='s')]
+            chunks=[
+                DossierChunk(label='L', text='t', source_url='u', source_title='s', excerpt='e')
+            ]
         )
 
     client = make_client(run)
@@ -70,7 +72,9 @@ async def test_request_defaults_and_cost_and_warnings(make_client):
     job = await wait_for(client, r.json()['jobId'], 'done')
     assert job['costUsd'] == pytest.approx(0.03)
     assert job['warnings'] == ['searxng slow']
-    assert job['dossier']['chunks'][0]['sourceUrl'] == 'u'
+    assert job['dossier']['chunks'][0] == {
+        'label': 'L', 'text': 't', 'sourceUrl': 'u', 'sourceTitle': 's', 'excerpt': 'e'
+    }
     assert seen['spent'] == pytest.approx(0.03)
     assert seen['item'] == 'item-1'
     assert (seen['budget'].max_usd, seen['budget'].max_searches) == (0.15, 4)
