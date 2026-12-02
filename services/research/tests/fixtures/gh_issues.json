@@ -1,0 +1,156 @@
+{
+  "issues": [
+    {
+      "number": 16,
+      "title": "Improve performance",
+      "state": "closed",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/16",
+      "comments": 6,
+      "body": "Fixes https://github.com/sindresorhus/is-plain-obj/issues/12\r\n\r\nThis improves the performance.\r\n\r\nBenchmarks on Node 18.3.0 on my machine, before the change:\r\n\r\n```\r\nundefined                                         : 491.366ms\r\n0                                                 : 545.934ms\r\n0n                                                : 8.169s\r\n''                                                : 730.961ms\r\ntrue                                              : 689.757ms\r\nSymbol()                                          : 8.272s\r\n[Function (anonymous)]                            : 687.628ms\r\n[Function: namedFunc]                             : 679.116ms\r\nnull                                              : 508.197ms\r\n{}                                                : 1.493s\r\nObject [Math] {}                                  : 3.589s\r\nSet(0) {}                                         : 3.841s\r\nArrayBuffer { [Uint8Contents]: <>, byteLength: 0 }: 2.408s\r\nPromise { undefined }                             : 2.397s\r\n[Object: null prototype] {}                       : 2.138s\r\nLocale [Intl.Locale] {}                           : 3.197s\r\n{ prop: true }                                    : 1.480s\r\nClass {}                                          : 3.277s\r\n[]                                                : 726.733ms\r\n/regexp/                                          : 758.549ms\r\nfunction Error() { [native code] }                : 721.147ms\r\n2022-06-13T21:32:59.396Z                          : 692.619ms\r\n[Arguments] {}                                    : 652.13ms\r\n{}                                                : 13.990s\r\n```\r\n\r\nAfter the change:\r\n\r\n```\r\nundefined                                         : 161.508ms\r\n0                                                 : 122.998ms\r\n0n                                                : 121.546ms\r\n''                                                : 121.174ms\r\ntrue                                              : 121.634ms\r\nSymbol()                                          : 121.894ms\r\n[Function (anonymous)]                            : 121.306ms\r\n[Function: namedFunc]                             : 121.261ms\r\nnull                                              : 143.305ms\r\n{}                                                : 1.081s\r\nObject [Math] {}                                  : 1.141s\r\nSet(0) {}                                         : 980.147ms\r\nArrayBuffer { [Uint8Contents]: <>, byteLength: 0 }: 969.084ms\r\nPromise { undefined }                             : 968.839ms\r\n[Object: null prototype] {}                       : 2.520s\r\nLocale [Intl.Locale] {}                           : 985.919ms\r\n{ prop: true }                                    : 2.397s\r\nClass {}                                          : 979.786ms\r\n[]                                                : 966.707ms\r\n/regexp/                                          : 973.039ms\r\nfunction Error() { [native code] }                : 966.822ms\r\n2022-06-13T21:31:59.071Z                          : 972.304ms\r\n[Arguments] {}                                    : 3.602s\r\n{}                                                : 10.165s\r\n```\r\n\r\nIn a nutshell:\r\n  - Some less-used native types (`symbol`, `bigint`) are 60 times faster\r\n  - Most native types (`undefined`, `null`, `number`, `string`, `boolean`) and functions are 5 times faster\r\n  - Plain objects are 50% times faster. This is important since they are the most likely argument.\r\n  - Class instances and many core object types (`Set`, `Promise`, `ArrayBuffer`, `Math`, `Intl.*`, `arguments`) are 2-4 times faster\r\n  - `Proxy` is 30% faster\r\n  - `Object.create(null)` is 10% slower\r\n  - `Array`, `RegExp`, `Error`, `Date` are 30% slower. This is the main drawback. However, this seems worthwhile based on the other improvements.\r\n  - `new Object()` is twice slower. It is rarely used though.",
+      "user": {
+        "login": "user1"
+      },
+      "pull_request": {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/16"
+      }
+    },
+    {
+      "number": 8,
+      "title": "Refactor: Use `Object.prototype` directly",
+      "state": "closed",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/8",
+      "comments": 9,
+      "body": "use `Object.prototype` directly, instead of `Object.getPrototypeOf({})`",
+      "user": {
+        "login": "user2"
+      },
+      "pull_request": {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/8"
+      }
+    },
+    {
+      "number": 12,
+      "title": "Performance improvement",
+      "state": "closed",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/issues/12",
+      "comments": 6,
+      "body": "I believe the following code:\r\n\r\n```js\r\nexport default function isPlainObject(value) {\r\n\tif (Object.prototype.toString.call(value) !== '[object Object]') {\r\n\t\treturn false;\r\n\t}\r\n\r\n\tconst prototype = Object.getPrototypeOf(value);\r\n\treturn prototype === null || prototype === Object.prototype;\r\n}\r\n```\r\n\r\nShould behave the same as the following one:\r\n\r\n```js\r\nexport default function isPlainObject(value) {\r\n\tif (typeof value !== 'object' || value === null) {\r\n\t\treturn false;\r\n\t}\r\n\r\n\tconst prototype = Object.getPrototypeOf(value);\r\n\treturn prototype === null || prototype === Object.prototype;\r\n}\r\n```\r\n\r\nThis is because the only case where: \r\n\r\n```js\r\n!(typeof value !== 'object' && value === null) && Object.prototype.toString.call(value) !== '[object Object]'\r\n``` \r\n\r\nis for objects which inherit from `Object.prototype`. However, for those, `Object.getPrototypeOf(value) !== Object.prototype`.\r\n\r\n## Benchmarks\r\n\r\nThis second code seems to be much faster on my machine (Node 18.3.0):\r\n\r\n```js\r\nimport isPlainObj from 'is-plain-obj'\r\n\r\nconst value = {}\r\nconsole.time()\r\nfor (let i = 0; i < 1e8; i += 1) {\r\n  isPlainObj(value)\r\n}\r\nconsole.timeEnd()\r\n```\r\n\r\nResults (first time is current code, second time is new code, left value is input):\r\n  - `{}`: 1s vs 1.5s\r\n  - `null`, `undefined`: 430ms vs 240ms\r\n  - `0`: 530ms vs 200ms\r\n  - `\"\"`: 600ms vs 245ms\r\n  - `true`: 580ms vs 240ms\r\n  - `new Error('')`: 600ms vs 1s\r\n  - `class A {}` then `new A`: 3s vs 1s\r\n  - `new Set([])`: 4s vs 1s\r\n\r\nSo, overall, the new code performs roughly 33% faster on plain objects, 50-60% faster with native types, and up to 75% faster with non-plain objects (except for `Error`).",
+      "user": {
+        "login": "user1"
+      }
+    }
+  ],
+  "comments": {
+    "16": [
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/16#issuecomment-1155239425",
+        "body": "Can you fix the conflict?",
+        "user": {
+          "login": "user3"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/16#issuecomment-1155448964",
+        "body": "Fixed.\r\n\r\nI have also added a small additional performance improvement at 58de3a26ad6674186c7450653829a92f956ce547. `Object.getPrototypeOf()` comes at a performance cost. The new change optimizes the most common case: the argument is a plain object, in which case only 1 (instead of 2) `Object.getPrototypeOf()` needs to be done. This does not impact the performance much for non-plain-objects, but this improves the performance for plain objects greatly.\r\n\r\nBefore:\r\n\r\n```\r\nundefined                                         : 120.848ms\r\n0                                                 : 123.221ms\r\n0n                                                : 121.69ms\r\n''                                                : 122.007ms\r\ntrue                                              : 123.68ms\r\nSymbol()                                          : 123.947ms\r\n[Function (anonymous)]                            : 122.496ms\r\n[Function: namedFunc]                             : 121.66ms\r\nnull                                              : 141.828ms\r\n{}                                                : 1.739s\r\nObject [Math] {}                                  : 1.837s\r\nSet(0) {}                                         : 1.757s\r\nArrayBuffer { [Uint8Contents]: <>, byteLength: 0 }: 1.765s\r\nPromise { undefined }                             : 1.747s\r\n[Object: null prototype] {}                       : 2.602s\r\nLocale [Intl.Locale] {}                           : 1.742s\r\n{ prop: true }                                    : 3.184s\r\nClass {}                                          : 1.743s\r\n[]                                                : 1.747s\r\n/regexp/                                          : 1.805s\r\nfunction Error() { [native code] }                : 1.763s\r\n2022-06-14T16:40:07.517Z                          : 1.746s\r\n[Arguments] {}                                    : 4.325s\r\n{}                                                : 10.887s\r\n```\r\n\r\nAfter:\r\n\r\n```\r\nundefined                                         : 162.474ms\r\n0                                                 : 122.287ms\r\n0n                                                : 121.877ms\r\n''                                                : 121.334ms\r\ntrue                                              : 121.582ms\r\nSymbol()                                          : 120.901ms\r\n[Function (anonymous)]                            : 120.956ms\r\n[Function: namedFunc]                             : 121.22ms\r\nnull                                              : 141.049ms\r\n{}                                                : 1.136s\r\nObject [Math] {}                                  : 1.126s\r\nSet(0) {}                                         : 1.713s\r\nArrayBuffer { [Uint8Contents]: <>, byteLength: 0 }: 1.697s\r\nPromise { undefined }                             : 1.703s\r\n[Object: null prototype] {}                       : 2.527s\r\nLocale [Intl.Locale] {}                           : 1.800s\r\n{ prop: true }                                    : 3.647s\r\nClass {}                                          : 1.827s\r\n[]                                                : 1.827s\r\n/regexp/                                          : 1.819s\r\nfunction Error() { [native code] }                : 1.818s\r\n2022-06-14T16:42:26.235Z                          : 1.835s\r\n[Arguments] {}                                    : 3.984s\r\n{}                                                : 10.167s\r\n```\r\n\r\nNote: you can see the time for objects that are not plain objects is now roughly twice slower compared to the first benchmarks published above. This is unrelated to this PR: this is due to the cross-realm PR (#14) which added an additional `Object.getPrototypeOf()` to the logic (#14). Unfortunately, that additional feature comes at a performance cost for non-plain objects.",
+        "user": {
+          "login": "user1"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/16#issuecomment-1155458445",
+        "body": "For completeness, those are benchmarks before/after both this PR and the cross-realm PR (#14). Before:\r\n\r\n```\r\nundefined                                         : 545.663ms\r\n0                                                 : 591.312ms\r\n0n                                                : 9.436s\r\n''                                                : 838.412ms\r\ntrue                                              : 786.609ms\r\nSymbol()                                          : 9.429s\r\n[Function (anonymous)]                            : 752.251ms\r\n[Function: namedFunc]                             : 773.338ms\r\nnull                                              : 564.996ms\r\n{}                                                : 1.661s\r\nObject [Math] {}                                  : 3.891s\r\nSet(0) {}                                         : 4.195s\r\nArrayBuffer { [Uint8Contents]: <>, byteLength: 0 }: 2.678s\r\nPromise { undefined }                             : 3.159s\r\n[Object: null prototype] {}                       : 2.586s\r\nLocale [Intl.Locale] {}                           : 3.797s\r\n{ prop: true }                                    : 1.725s\r\nClass {}                                          : 3.597s\r\n[]                                                : 846.749ms\r\n/regexp/                                          : 848.499ms\r\nfunction Error() { [native code] }                : 844.467ms\r\n2022-06-14T16:56:35.326Z                          : 797.05ms\r\n[Arguments] {}                                    : 748.679ms\r\n{}                                                : 16.165s\r\n```\r\n\r\nAfter:\r\n\r\n```\r\nundefined                                         : 165.378ms\r\n0                                                 : 123.947ms\r\n0n                                                : 121.877ms\r\n''                                                : 122.252ms\r\ntrue                                              : 123.71ms\r\nSymbol()                                          : 123.806ms\r\n[Function (anonymous)]                            : 122.966ms\r\n[Function: namedFunc]                             : 122.122ms\r\nnull                                              : 142.183ms\r\n{}                                                : 1.125s\r\nObject [Math] {}                                  : 1.143s\r\nSet(0) {}                                         : 1.718s\r\nArrayBuffer { [Uint8Contents]: <>, byteLength: 0 }: 1.705s\r\nPromise { undefined }                             : 1.703s\r\n[Object: null prototype] {}                       : 2.567s\r\nLocale [Intl.Locale] {}                           : 1.792s\r\n{ prop: true }                                    : 3.600s\r\nClass {}                                          : 1.800s\r\n[]                                                : 1.801s\r\n/regexp/                                          : 1.798s\r\nfunction Error() { [native code] }                : 1.790s\r\n2022-06-14T16:55:42.385Z                          : 1.786s\r\n[Arguments] {}                                    : 3.901s\r\n{}                                                : 10.792s\r\n```",
+        "user": {
+          "login": "user1"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/16#issuecomment-1156626850",
+        "body": "Nice work :)",
+        "user": {
+          "login": "user3"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/16#issuecomment-1156627450",
+        "body": "Would you be interested in applying your changes to https://github.com/sindresorhus/is/blob/dc99f7cd4a8ad309d4c945b21816132dbc09ef92/source/index.ts#L287-L297 too?",
+        "user": {
+          "login": "user3"
+        }
+      }
+    ],
+    "8": [
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/8#issuecomment-571426433",
+        "body": "@user6 restored other changes, only replace `Object.getPrototypeOf({})` with `Object.prototype`",
+        "user": {
+          "login": "user10"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/8#issuecomment-571967083",
+        "body": "@user6 Can you make a release?",
+        "user": {
+          "login": "user10"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/8#issuecomment-571990315",
+        "body": "@user5 Why? Does it fix anything? I don't usually do new releases for refactorings and cosmetic changes.",
+        "user": {
+          "login": "user11"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/8#issuecomment-571991206",
+        "body": "@user6 It's faster, no?",
+        "user": {
+          "login": "user10"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/pull/8#issuecomment-573331513",
+        "body": "Do you have any benchmark to prove that? And even if it's faster in a micro-benchmark, it most likely has no impact at all on real-world code. V8 is pretty good at optimizing stuff.",
+        "user": {
+          "login": "user11"
+        }
+      }
+    ],
+    "12": [
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/issues/12#issuecomment-1154214358",
+        "body": "Nice!",
+        "user": {
+          "login": "user11"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/issues/12#issuecomment-1154214656",
+        "body": "> if (typeof value !== 'object' || value === null) {\r\n\r\nI'm not sure how JS engines optimize, but reversing the order here may be faster too.",
+        "user": {
+          "login": "user11"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/issues/12#issuecomment-1154230284",
+        "body": "Although `typeof` should be slower than `=== null`, it should be more common for `value` to be a native type rather than being `null`. In that more common case, only the left side would be performed, which would be faster. What do you think?",
+        "user": {
+          "login": "user12"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/issues/12#issuecomment-1154234554",
+        "body": "That's a good point. I agree.",
+        "user": {
+          "login": "user11"
+        }
+      },
+      {
+        "html_url": "https://github.com/sindresorhus/is-plain-obj/issues/12#issuecomment-1154263604",
+        "body": "After digging a little, I am now realizing that the code I am proposing requires additional logic to handle `Math`, `JSON`, `Intl`, `Atomics` and `Reflect`. Just like `{}`, the `__proto__` of those objects is `Object.prototype`. So they would be considered plain objects unless `Symbol.toStringTag in value` is also checked, since `Symbol.toStringTag` is defined for them, but not for `{}` nor `Object.create(null)`.\r\n  \r\nThe same applies to `arguments`. This can be checked by looking for `Symbol.iterator`, which is also not defined for `{}` nor `Object.create(null)`.",
+        "user": {
+          "login": "user12"
+        }
+      }
+    ]
+  }
+}

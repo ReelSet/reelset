@@ -22,6 +22,7 @@ def _positive_int(raw: str | None, default: int) -> int:
 class Settings:
     research_token: str = field(default='', repr=False)
     anthropic_api_key: str = field(default='', repr=False)
+    github_token: str = field(default='', repr=False)
     searxng_url: str = DEFAULT_SEARXNG_URL
     model: str = DEFAULT_MODEL
     max_running: int = 1
@@ -32,6 +33,7 @@ class Settings:
         return cls(
             research_token=e.get('RESEARCH_TOKEN', ''),
             anthropic_api_key=e.get('ANTHROPIC_API_KEY', ''),
+            github_token=e.get('GITHUB_TOKEN', ''),
             searxng_url=e.get('SEARXNG_URL') or DEFAULT_SEARXNG_URL,
             model=e.get('RESEARCH_MODEL') or DEFAULT_MODEL,
             max_running=_positive_int(e.get('MAX_RUNNING'), 1),
@@ -39,4 +41,4 @@ class Settings:
 
     @property
     def secrets(self) -> list[str]:
-        return [s for s in (self.research_token, self.anthropic_api_key) if s]
+        return [s for s in (self.research_token, self.anthropic_api_key, self.github_token) if s]

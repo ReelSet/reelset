@@ -1,0 +1,97 @@
+{
+  "repo": {
+    "full_name": "sindresorhus/is-plain-obj",
+    "html_url": "https://github.com/sindresorhus/is-plain-obj",
+    "description": "Check if a value is a plain object",
+    "stargazers_count": 111,
+    "default_branch": "main",
+    "language": "JavaScript"
+  },
+  "release": {
+    "tag_name": "v4.1.0",
+    "name": "",
+    "body": "- Improve performance (#16)  e334e11\r\n- Make it work across realms (#14)  b51c26a\r\n\r\nhttps://github.com/sindresorhus/is-plain-obj/compare/v4.0.0...v4.1.0",
+    "html_url": "https://github.com/sindresorhus/is-plain-obj/releases/tag/v4.1.0",
+    "published_at": "2022-06-15T15:47:23Z"
+  },
+  "contents": [
+    {
+      "name": ".editorconfig",
+      "path": ".editorconfig",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/.editorconfig"
+    },
+    {
+      "name": ".gitattributes",
+      "path": ".gitattributes",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/.gitattributes"
+    },
+    {
+      "name": ".github",
+      "path": ".github",
+      "type": "dir",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/tree/main/.github"
+    },
+    {
+      "name": ".gitignore",
+      "path": ".gitignore",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/.gitignore"
+    },
+    {
+      "name": ".npmrc",
+      "path": ".npmrc",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/.npmrc"
+    },
+    {
+      "name": "benchmark.js",
+      "path": "benchmark.js",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/benchmark.js"
+    },
+    {
+      "name": "index.d.ts",
+      "path": "index.d.ts",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/index.d.ts"
+    },
+    {
+      "name": "index.js",
+      "path": "index.js",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/index.js"
+    },
+    {
+      "name": "index.test-d.ts",
+      "path": "index.test-d.ts",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/index.test-d.ts"
+    },
+    {
+      "name": "license",
+      "path": "license",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/license"
+    },
+    {
+      "name": "package.json",
+      "path": "package.json",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/package.json"
+    },
+    {
+      "name": "readme.md",
+      "path": "readme.md",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/readme.md"
+    },
+    {
+      "name": "test.js",
+      "path": "test.js",
+      "type": "file",
+      "html_url": "https://github.com/sindresorhus/is-plain-obj/blob/main/test.js"
+    }
+  ]
+}
