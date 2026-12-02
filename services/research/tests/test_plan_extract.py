@@ -356,3 +356,98 @@ async def test_extract_no_materials_makes_no_call(monkeypatch):
     assert await extract_findings(make_req(), [mat(REPO, '   ')], ctx, settings=SETTINGS) == []
     assert f.calls == []
     assert job.warnings == []
+
+
+# ---------- fix round 1: grounding strictness and truncated replies ----------
+
+STATS = (
+    'The project has 1,000 stars on GitHub now.\n'
+    'Cold start is about 4x faster than before.'
+)
+
+
+async def test_extract_drops_short_or_few_word_excerpt(monkeypatch):
+    reply = findings_json(
+        finding(text='Bun was created by Google and is very fast.', excerpt='Bun is'),
+        finding(text='Bun is a runtime.', excerpt='fast JavaScript runtime.'),
+        finding(text='Bun is a runtime.', excerpt='Bun is a fast JavaScript'),
+    )
+    fake(monkeypatch, reply)
+    ctx, job = make_ctx()
+    out = await extract_findings(make_req(), [mat(REPO, README)], ctx, settings=SETTINGS)
+    assert [x.excerpt for x in out] == ['Bun is a fast JavaScript']
+    assert job.warnings == ['extract dropped 2 ungrounded or invalid findings']
+
+
+async def test_extract_drops_number_not_in_excerpt(monkeypatch):
+    reply = findings_json(
+        finding(text='Bun was created in 2019 and is 100x faster.'),
+        finding(label='number', url=HN, text='One team cut CI builds from 9 minutes to 2 minutes.',
+                excerpt='builds went from 9 minutes to 2 minutes'),
+        finding(label='number', url=HN, text='One team cut CI builds from 19 minutes to 2.',
+                excerpt='builds went from 9 minutes to 2 minutes'),
+        finding(label='number', url='https://ex.com/s', text='The repo has 1000 stars.',
+                excerpt='The project has 1,000 stars on GitHub'),
+        finding(label='number', url='https://ex.com/s', text='The repo has 10,000 stars.',
+                excerpt='The project has 1,000 stars on GitHub'),
+        finding(label='number', url='https://ex.com/s', text='Cold start is 14x faster.',
+                excerpt='Cold start is about 4x faster than before.'),
+    )
+    fake(monkeypatch, reply)
+    ctx, job = make_ctx()
+    out = await extract_findings(
+        make_req(),
+        [mat(REPO, README), mat(HN, THREAD, kind='comments'), mat('https://ex.com/s', STATS)],
+        ctx,
+        settings=SETTINGS,
+    )
+    assert [x.text for x in out] == [
+        'One team cut CI builds from 9 minutes to 2 minutes.',
+        'The repo has 1000 stars.',
+    ]
+    assert job.warnings == ['extract dropped 4 ungrounded or invalid findings']
+
+
+async def test_truncated_reply_salvages_complete_findings_without_retry(monkeypatch):
+    good = finding()
+    ungrounded = finding(excerpt='Bun was written by aliens in 1997 for fun.')
+    cut = '```json\n{"findings": [' + json.dumps(good) + ', ' + json.dumps(ungrounded)
+    cut += ', {"label": "fact", "text": "Bun is'
+    f = fake(monkeypatch, llm.Completion(cut, truncated=True), findings_json(finding()))
+    ctx, job = make_ctx()
+    out = await extract_findings(make_req(), [mat(REPO, README)], ctx, settings=SETTINGS)
+    assert len(f.calls) == 1
+    assert [x.excerpt for x in out] == ['Bun is a fast JavaScript runtime.']
+    assert job.warnings == ['extract dropped 1 ungrounded or invalid findings']
+
+
+async def test_truncated_reply_with_nothing_salvageable_retries_shorter(monkeypatch):
+    cut = llm.Completion('{"findings": [{"label": "fa', truncated=True)
+    f = fake(monkeypatch, cut, findings_json(finding()))
+    ctx, job = make_ctx()
+    out = await extract_findings(make_req(), [mat(REPO, README)], ctx, settings=SETTINGS)
+    assert len(f.calls) == 2
+    assert 'at most 8 findings' not in f.calls[0]['user']
+    assert 'at most 8 findings' in f.calls[1]['user']
+    assert f.calls[1]['user'].startswith(f.calls[0]['user'])
+    assert len(out) == 1
+    assert job.warnings == []
+
+
+async def test_truncated_retry_also_salvages(monkeypatch):
+    cut = llm.Completion('{"findings": [', truncated=True)
+    cut2 = llm.Completion('{"findings": [' + json.dumps(finding()) + ', {"lab', truncated=True)
+    f = fake(monkeypatch, cut, cut2)
+    ctx, job = make_ctx()
+    out = await extract_findings(make_req(), [mat(REPO, README)], ctx, settings=SETTINGS)
+    assert len(f.calls) == 2
+    assert len(out) == 1
+    assert job.warnings == []
+
+
+def test_prompt_states_excerpt_floor_and_finding_cap():
+    from research.extract import MAX_FINDINGS_PER_BATCH, SYSTEM
+
+    assert MAX_FINDINGS_PER_BATCH == 12
+    assert '20' in SYSTEM and 'four words' in SYSTEM
+    assert f'At most {MAX_FINDINGS_PER_BATCH} findings' in SYSTEM

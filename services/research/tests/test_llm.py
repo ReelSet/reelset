@@ -5,7 +5,14 @@ import pytest
 
 from research import llm
 from research.jobs import JobContext
-from research.llm import LlmError, complete, parse_json_object, untrusted_block
+from research.llm import (
+    Completion,
+    LlmError,
+    complete,
+    parse_json_object,
+    salvage_array,
+    untrusted_block,
+)
 from research.models import Job
 
 KEY = 'sk-ant-test-secret'
@@ -162,13 +169,43 @@ async def test_missing_usage_charges_pessimistic_estimate(monkeypatch):
 
 
 def test_parse_json_object_strips_fences_and_prose():
-    assert parse_json_object('```json\n{"a": 1}\n```') == {'a': 1}
-    assert parse_json_object('Sure! Here it is: {"a": {"b": "}"}} trailing {"c": 2}') == {
+    assert parse_json_object('```json\n{"a": 1}\n```', 'a') == {'a': 1}
+    assert parse_json_object('Sure! Here it is: {"a": {"b": "}"}} trailing {"c": 2}', 'a') == {
         'a': {'b': '}'}
     }
-    assert parse_json_object('no json here') is None
-    assert parse_json_object('[1, 2]') is None
-    assert parse_json_object('{"a": 1') is None
+    assert parse_json_object('no json here', 'a') is None
+    assert parse_json_object('[1, 2]', 'a') is None
+    assert parse_json_object('{"a": 1', 'a') is None
+
+
+def test_parse_json_object_requires_key():
+    assert parse_json_object('{"other": 1} then {"findings": []}', 'findings') == {'findings': []}
+    truncated = '{"findings":[{"label":"fact","text":"a"},{"label":"fact","text":"'
+    assert parse_json_object(truncated, 'findings') is None
+
+
+def test_salvage_array_keeps_complete_elements():
+    truncated = (
+        '```json\n{"findings": [ {"label": "a"} , {"label": "b", "x": [1, "]"]},\n{"label": "c'
+    )
+    assert salvage_array(truncated, 'findings') == [{'label': 'a'}, {'label': 'b', 'x': [1, ']']}]
+    assert salvage_array('{"findings": [', 'findings') == []
+    assert salvage_array('{"other": [1]}', 'findings') is None
+
+
+async def test_complete_flags_truncation(monkeypatch):
+    reply = anthropic_reply(text='{"findings": [')
+    reply['stop_reason'] = 'max_tokens'
+    use_transport(monkeypatch, lambda r: httpx.Response(200, json=reply))
+    ctx, _ = make_ctx()
+    out = await complete('s', 'u', model='claude-haiku-5-5', max_tokens=10, ctx=ctx, api_key=KEY)
+    assert isinstance(out, str) and isinstance(out, Completion)
+    assert out == '{"findings": ['
+    assert out.truncated is True
+
+    use_transport(monkeypatch, lambda r: httpx.Response(200, json=anthropic_reply()))
+    out = await complete('s', 'u', model='claude-haiku-5-5', max_tokens=10, ctx=ctx, api_key=KEY)
+    assert out.truncated is False
 
 
 def test_untrusted_block_escapes_attributes_and_closing_tags():

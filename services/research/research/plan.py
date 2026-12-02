@@ -180,7 +180,7 @@ async def make_plan(
         ctx.warn(f'plan fell back to default queries ({type(e).__name__})')
         return fallback
 
-    data = llm.parse_json_object(reply)
+    data = llm.parse_json_object(reply, 'queries')
     queries = _strings(data.get('queries'), MAX_QUERY_CHARS, query_cap) if data else []
     if data is None or (query_cap and not queries):
         log.warning('plan reply malformed for item %s', req.item_id)

@@ -26,6 +26,17 @@ class LlmError(RuntimeError):
     pass
 
 
+class Completion(str):
+    """Reply text; `truncated` is True when the model stopped at max_tokens."""
+
+    truncated: bool
+
+    def __new__(cls, text: str = '', truncated: bool = False) -> 'Completion':
+        obj = super().__new__(cls, text)
+        obj.truncated = truncated
+        return obj
+
+
 @dataclass(frozen=True)
 class RateCard:
     input: float
@@ -114,7 +125,7 @@ async def complete(
     max_tokens: int,
     ctx: JobContext,
     api_key: str | None = None,
-) -> str:
+) -> Completion:
     key = Settings.from_env().anthropic_api_key if api_key is None else api_key
     if not key:
         raise LlmError('anthropic api key not configured')
@@ -152,16 +163,17 @@ async def complete(
         for b in (blocks if isinstance(blocks, list) else [])
         if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str)
     ]
-    if data.get('stop_reason') == 'max_tokens':
+    truncated = data.get('stop_reason') == 'max_tokens'
+    if truncated:
         log.warning('anthropic reply hit max_tokens (%d)', max_tokens)
-    return ''.join(parts)
+    return Completion(''.join(parts), truncated)
 
 
 _FENCE = re.compile(r'^\s*```[a-zA-Z]*\s*\n?|\n?\s*```\s*$')
 
 
-def parse_json_object(text: str) -> dict | None:
-    """First balanced JSON object in a model reply, tolerating code fences and prose."""
+def parse_json_object(text: str, key: str) -> dict | None:
+    """First balanced JSON object holding `key` in a model reply, tolerating fences and prose."""
     if not isinstance(text, str):
         return None
     cleaned = _FENCE.sub('', text.strip())
@@ -175,10 +187,33 @@ def parse_json_object(text: str) -> dict | None:
         except ValueError:
             start = cleaned.find('{', start + 1)
             continue
-        if isinstance(value, dict):
+        if isinstance(value, dict) and key in value:
             return value
         start = cleaned.find('{', start + 1)
     return None
+
+
+def salvage_array(text: str, key: str) -> list | None:
+    """Complete elements of the `key` array in a reply cut off mid-array; None if no array."""
+    if not isinstance(text, str):
+        return None
+    cleaned = _FENCE.sub('', text.strip())
+    match = re.search(r'"' + re.escape(key) + r'"\s*:\s*\[', cleaned)
+    if match is None:
+        return None
+    decoder = json.JSONDecoder()
+    items: list = []
+    pos = match.end()
+    while True:
+        while pos < len(cleaned) and cleaned[pos] in ' \t\r\n,':
+            pos += 1
+        if pos >= len(cleaned) or cleaned[pos] == ']':
+            return items
+        try:
+            value, pos = decoder.raw_decode(cleaned, pos)
+        except ValueError:
+            return items
+        items.append(value)
 
 
 _TAG = re.compile(r'<(/?)(\s*untrusted_source)', re.I)
