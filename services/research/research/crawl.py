@@ -85,8 +85,9 @@ def _any_url(url: str) -> bool:
 
 
 async def install_guard(page, context=None, **_):
-    # Chromium follows redirects and loads subresources itself; checking only the input and final
-    # URL would miss them, so every request and websocket the browser opens passes the URL guard.
+    # Guards navigations, subresources, fetch/XHR, iframes, popups and page-level websockets.
+    # Not seen: redirect hops, worker websockets, WebRTC, DNS rebinding; only a filtering proxy
+    # or an egress rule closes those (see README, Security).
     target = context if context is not None else page
     await target.route('**/*', guard_request)
     await target.route_web_socket(_any_url, guard_websocket)

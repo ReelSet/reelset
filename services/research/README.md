@@ -44,8 +44,9 @@ build time, so run `docker compose build searxng` after editing it. `SEARXNG_SEC
 overrides the placeholder `secret_key` in that file. The SearXNG base image is pinned to a dated
 tag; bump it deliberately and re-check that it boots and answers JSON searches.
 
-The container runs `python -m research.main`, which starts uvicorn on `0.0.0.0:$PORT` (default 8088) inside the container with the real pipeline. `JOB_TIMEOUT_S` (default 600) caps one job; a
-timed-out job ends `failed` with error `timeout`.
+The container runs `python -m research.main`, which starts uvicorn inside the container on
+`0.0.0.0:$PORT` (default port 8088) with the real pipeline. `JOB_TIMEOUT_S` (default 600) caps
+one job; a timed-out job ends `failed` with error `timeout`.
 
 ## Dossier chunks
 
@@ -67,20 +68,35 @@ All external HTTP is mocked; no network, browser or Docker is needed.
 ## Security
 
 The URL guard in code (`research/safety.py`, `assert_public_url`) is defence in depth only. It
-runs on the input URL, on the final URL after redirects and, inside Chromium, on every request
-and websocket the browser opens (`research/crawl.py`, `install_guard`): top-level navigations,
-redirect hops, subresources and `fetch`/XHR to a non-public or non-http(s) target are aborted
-before they leave the container, and only the host is logged. It still cannot stop DNS
-rebinding between the check and the browser's own lookup, and it is not verified to see
-requests a page's service worker makes.
+runs on the input URL and on the final URL after redirects. Inside Chromium
+(`research/crawl.py`, `install_guard`, Playwright request routing) it also aborts, before they
+leave the container, requests to a non-public or non-http(s) target made as top-level
+navigations, subresources, `fetch`/XHR, iframes, popups and page-level websockets; only the
+host is logged.
 
-Before this service fetches real URLs anywhere except the local spike, the container network
-MUST have an egress rule that blocks:
+What the in-browser guard does NOT see (a container probe in Task 7b confirmed the first two):
 
-- RFC1918 private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)
-- link-local 169.254.0.0/16 (cloud metadata endpoints)
-- carrier-grade NAT 100.64.0.0/10
-- host loopback (127.0.0.0/8, ::1, and the host gateway address)
+- redirect hops: a public URL that answers 302 to a private address is followed by Chromium
+  without consulting the guard (Playwright never routes redirects), for images, `fetch` and
+  navigations alike;
+- websockets opened from web workers (only page-level websockets are routed);
+- WebRTC traffic;
+- DNS rebinding between the guard's lookup and Chromium's own;
+- service-worker requests (not verified either way).
+
+So a hostile page can still make blind requests to private addresses. The guard is not a
+boundary. Before this service fetches real URLs anywhere except the local spike, one of these
+is REQUIRED:
+
+- a filtering forward proxy (for example smokescreen or squid) that refuses private targets,
+  with Chromium started with `--proxy-server=<proxy>`, `--proxy-bypass-list=<-loopback>` (so
+  loopback also goes through the proxy) and
+  `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`;
+- or a container egress rule that blocks:
+  - RFC1918 private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)
+  - link-local 169.254.0.0/16 (cloud metadata endpoints)
+  - carrier-grade NAT 100.64.0.0/10
+  - host loopback (127.0.0.0/8, ::1, and the host gateway address)
 
 Secrets (`RESEARCH_TOKEN`, `ANTHROPIC_API_KEY`, `SEARXNG_SECRET`, `GITHUB_TOKEN`) live only in
 `.env`; `.env.example` lists names only. Never commit or log them.
