@@ -62,8 +62,9 @@ def _to_text(markdown: str | bytes, max_chars: int) -> str:
 
 
 async def fetch_page(url: str, *, max_chars: int = 20000, timeout_s: float = 20) -> Page | None:
-    host = urlsplit(url or '').hostname or ''
+    host = ''
     try:
+        host = urlsplit(url or '').hostname or ''
         safe = await asyncio.to_thread(assert_public_url, url)
         async with _slots:
             got = await asyncio.wait_for(_crawl(safe), timeout_s)

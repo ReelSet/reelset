@@ -140,3 +140,10 @@ async def test_concurrency_capped_at_two(monkeypatch):
     pages = await asyncio.gather(*(fetch_page(f'https://example.com/{i}') for i in range(6)))
     assert all(pages)
     assert peak == 2
+
+
+@pytest.mark.parametrize('bad', ['http://[::1', 'http://[abc]/', 5, None, b'http://x.com'])
+async def test_malformed_input_returns_none(monkeypatch, bad):
+    calls = stub(monkeypatch)
+    assert await fetch_page(bad) is None
+    assert calls == []
