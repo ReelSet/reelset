@@ -96,12 +96,12 @@ async def install_guard(page, context=None, **_):
 async def _crawl(url: str) -> Crawled:
     from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
 
-    crawler = AsyncWebCrawler(config=BrowserConfig(headless=True))
+    # verbose off: crawl4ai's console logger prints full URLs, query strings included
+    crawler = AsyncWebCrawler(config=BrowserConfig(headless=True, verbose=False))
     crawler.crawler_strategy.set_hook('on_page_context_created', install_guard)
+    run = CrawlerRunConfig(cache_mode=CacheMode.BYPASS, page_timeout=30_000, verbose=False)
     async with crawler:
-        res = await crawler.arun(
-            url=url, config=CrawlerRunConfig(cache_mode=CacheMode.BYPASS, page_timeout=30_000)
-        )
+        res = await crawler.arun(url=url, config=run)
     if not res.success:
         raise RuntimeError(res.error_message or 'crawl failed')
     headers = {k.lower(): v for k, v in (res.response_headers or {}).items()}

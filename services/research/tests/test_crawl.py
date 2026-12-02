@@ -348,6 +348,7 @@ async def test_crawl_installs_guard_before_fetching(monkeypatch):
 
     hooks = {}
     order = []
+    configs = {}
 
     class Strategy:
         def set_hook(self, name, fn):
@@ -356,6 +357,7 @@ async def test_crawl_installs_guard_before_fetching(monkeypatch):
 
     class Crawler:
         def __init__(self, config=None):
+            configs['browser'] = config
             self.crawler_strategy = Strategy()
 
         async def __aenter__(self):
@@ -365,6 +367,7 @@ async def test_crawl_installs_guard_before_fetching(monkeypatch):
             return False
 
         async def arun(self, url, config=None):
+            configs['run'] = config
             order.append('arun')
             return types.SimpleNamespace(
                 success=True,
@@ -389,3 +392,6 @@ async def test_crawl_installs_guard_before_fetching(monkeypatch):
     assert got.title == 'T'
     assert hooks == {'on_page_context_created': crawl.install_guard}
     assert order == ['hook', 'arun']
+    # crawl4ai's own console logger prints full URLs with query strings
+    assert configs['browser']['verbose'] is False
+    assert configs['run']['verbose'] is False

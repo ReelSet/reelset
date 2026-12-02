@@ -10,19 +10,35 @@ services:
       - '127.0.0.1:8088:8088'
     shm_size: 1gb
     depends_on:
-      - searxng
+      searxng:
+        condition: service_healthy
     networks:
       - research
     restart: unless-stopped
 
   searxng:
-    image: searxng/searxng:latest
+    # settings.yml is baked into a derived image instead of bind-mounted: no host path is shared
+    # with the container (on macOS a mount under ~/Desktop or ~/Documents hangs until Docker is
+    # granted folder access). It lives outside the image's VOLUME /etc/searxng, which compose
+    # would carry over on recreate and so keep serving a stale copy. Rebuild after editing it.
+    # The base tag is pinned to one verified to boot; bump it deliberately.
+    build:
+      context: ./searxng
+      dockerfile_inline: |
+        FROM searxng/searxng:2026.12.1-21ec6283b
+        COPY --chmod=444 settings.yml /usr/local/searxng/reelset/settings.yml
+        ENV SEARXNG_SETTINGS_PATH=/usr/local/searxng/reelset/settings.yml
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET:-replace-me-set-SEARXNG_SECRET-in-dotenv}
-    volumes:
-      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
     expose:
       - '8080'
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/healthz']
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      start_interval: 2s
+      retries: 3
     networks:
       - research
     restart: unless-stopped
