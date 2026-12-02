@@ -1,0 +1,286 @@
+{
+ "data": [
+  {
+   "kind": "t1",
+   "data": {
+    "id": "m4vn0a2",
+    "author": "guest271314",
+    "body": "Huh?\n\nThat ain't writing and certainly ain't bombing the town getting up.",
+    "score": 2,
+    "created_utc": 1735754441,
+    "parent_id": "t3_1hr81kp",
+    "link_id": "t3_1hr81kp",
+    "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4vn0a2/",
+    "replies": {
+     "kind": "Listing",
+     "data": {
+      "children": [
+       {
+        "kind": "t1",
+        "data": {
+         "id": "m4vnc7g",
+         "author": "15AA_Coder",
+         "body": "Maybe I miscommunicated. It\u2019s supposed to help graffiti writers find unique letter combinations to write. Not give them actual tag styles.",
+         "score": 1,
+         "created_utc": 1735754547,
+         "parent_id": "t1_m4vn0a2",
+         "link_id": "t3_1hr81kp",
+         "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4vnc7g/",
+         "replies": {
+          "kind": "Listing",
+          "data": {
+           "children": [
+            {
+             "kind": "t1",
+             "data": {
+              "id": "m4voaif",
+              "author": "guest271314",
+              "body": "A writer is not just writing random \"tags\". Not even a tagger would do that.",
+              "score": 2,
+              "created_utc": 1735754858,
+              "parent_id": "t1_m4vnc7g",
+              "link_id": "t3_1hr81kp",
+              "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4voaif/",
+              "replies": {
+               "kind": "Listing",
+               "data": {
+                "children": [
+                 {
+                  "kind": "t1",
+                  "data": {
+                   "id": "m4vr667",
+                   "author": "15AA_Coder",
+                   "body": "I get that. Im just sharing the program.",
+                   "score": 0,
+                   "created_utc": 1735755784,
+                   "parent_id": "t1_m4voaif",
+                   "link_id": "t3_1hr81kp",
+                   "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4vr667/",
+                   "replies": {
+                    "kind": "Listing",
+                    "data": {
+                     "children": [
+                      {
+                       "kind": "t1",
+                       "data": {
+                        "id": "m4vtini",
+                        "author": "guest271314",
+                        "body": "The program has absolutely nothing to do with graffiti, tagging, or writing.",
+                        "score": 1,
+                        "created_utc": 1735756522,
+                        "parent_id": "t1_m4vr667",
+                        "link_id": "t3_1hr81kp",
+                        "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4vtini/",
+                        "replies": {
+                         "kind": "Listing",
+                         "data": {
+                          "children": [
+                           {
+                            "kind": "t1",
+                            "data": {
+                             "id": "m4xjuzx",
+                             "author": "15AA_Coder",
+                             "body": "Want to have a style battle?",
+                             "score": 1,
+                             "created_utc": 1735776927,
+                             "parent_id": "t1_m4vtini",
+                             "link_id": "t3_1hr81kp",
+                             "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4xjuzx/",
+                             "replies": {
+                              "kind": "Listing",
+                              "data": {
+                               "children": [
+                                {
+                                 "kind": "t1",
+                                 "data": {
+                                  "id": "m4xrdbb",
+                                  "author": "guest271314",
+                                  "body": "?",
+                                  "score": 1,
+                                  "created_utc": 1735779580,
+                                  "parent_id": "t1_m4xjuzx",
+                                  "link_id": "t3_1hr81kp",
+                                  "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4xrdbb/",
+                                  "replies": {
+                                   "kind": "Listing",
+                                   "data": {
+                                    "children": [
+                                     {
+                                      "kind": "t1",
+                                      "data": {
+                                       "id": "m4xrijd",
+                                       "author": "15AA_Coder",
+                                       "body": "Drawing burner style.",
+                                       "score": 1,
+                                       "created_utc": 1735779632,
+                                       "parent_id": "t1_m4xrdbb",
+                                       "link_id": "t3_1hr81kp",
+                                       "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4xrijd/",
+                                       "replies": {
+                                        "kind": "Listing",
+                                        "data": {
+                                         "children": [
+                                          {
+                                           "kind": "t1",
+                                           "data": {
+                                            "id": "m4xvn7z",
+                                            "author": "guest271314",
+                                            "body": "You're over 3 decades too late. \n\nIn my experience writers don't talk about \"Tag\". Writers write. \n\nStill again, doing pieces is a different animal, too.\n\nWhich one are you? \n\nYou started off talking about some kind of random tag generator. Which is unheard of in the world of writing.",
+                                            "score": 1,
+                                            "created_utc": 1735781107,
+                                            "parent_id": "t1_m4xrijd",
+                                            "link_id": "t3_1hr81kp",
+                                            "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4xvn7z/",
+                                            "replies": {
+                                             "kind": "Listing",
+                                             "data": {
+                                              "children": [
+                                               {
+                                                "kind": "t1",
+                                                "data": {
+                                                 "id": "m4xwtm0",
+                                                 "author": "15AA_Coder",
+                                                 "body": "Dude, I write and I\u2019m an artist. I know what the scene is about. I experimented with making this generator for my own joy and learning experience and thought I\u2019d share with the Reddit community. It\u2019s for whoever sees value in it. Clearly you\u2019re not the demographic so that\u2019s cool. You just seem to talk more than I care to read from you. Rather just see your skills than listen to you criticize what I put out. If you write, write. If you\u2019re retired, retire in peace and get off my jock about sharing my generator. \ud83e\udd21",
+                                                 "score": 1,
+                                                 "created_utc": 1735781542,
+                                                 "parent_id": "t1_m4xvn7z",
+                                                 "link_id": "t3_1hr81kp",
+                                                 "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4xwtm0/",
+                                                 "replies": {
+                                                  "kind": "Listing",
+                                                  "data": {
+                                                   "children": [
+                                                    {
+                                                     "kind": "t1",
+                                                     "data": {
+                                                      "id": "m4xx7vy",
+                                                      "author": "guest271314",
+                                                      "body": "> I experimented with making this generator \n\nWhat the hell are you talking about a *generator*?\n\nThere's no *generator* or computer remote involved in writing.\n\nIt's a hand-on, in the field  art form.",
+                                                      "score": 0,
+                                                      "created_utc": 1735781685,
+                                                      "parent_id": "t1_m4xwtm0",
+                                                      "link_id": "t3_1hr81kp",
+                                                      "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4xx7vy/",
+                                                      "replies": {
+                                                       "kind": "Listing",
+                                                       "data": {
+                                                        "children": [
+                                                         {
+                                                          "kind": "t1",
+                                                          "data": {
+                                                           "id": "m4xyi5o",
+                                                           "author": "15AA_Coder",
+                                                           "body": "\ud83e\udd21",
+                                                           "score": 1,
+                                                           "created_utc": 1735782157,
+                                                           "parent_id": "t1_m4xx7vy",
+                                                           "link_id": "t3_1hr81kp",
+                                                           "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4xyi5o/",
+                                                           "replies": ""
+                                                          }
+                                                         }
+                                                        ]
+                                                       }
+                                                      }
+                                                     }
+                                                    }
+                                                   ]
+                                                  }
+                                                 }
+                                                }
+                                               }
+                                              ]
+                                             }
+                                            }
+                                           }
+                                          }
+                                         ]
+                                        }
+                                       }
+                                      }
+                                     },
+                                     {
+                                      "kind": "t1",
+                                      "data": {
+                                       "id": "m4xv73j",
+                                       "author": "15AA_Coder",
+                                       "body": "You seem to be a graffiti expert, so let\u2019s have a virtual style war.",
+                                       "score": 2,
+                                       "created_utc": 1735780943,
+                                       "parent_id": "t1_m4xrdbb",
+                                       "link_id": "t3_1hr81kp",
+                                       "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4xv73j/",
+                                       "replies": {
+                                        "kind": "Listing",
+                                        "data": {
+                                         "children": [
+                                          {
+                                           "kind": "t1",
+                                           "data": {
+                                            "id": "m4xw41a",
+                                            "author": "guest271314",
+                                            "body": "No thanks. You're decades too late to try to challenge me.",
+                                            "score": 0,
+                                            "created_utc": 1735781279,
+                                            "parent_id": "t1_m4xv73j",
+                                            "link_id": "t3_1hr81kp",
+                                            "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4xw41a/",
+                                            "replies": ""
+                                           }
+                                          }
+                                         ]
+                                        }
+                                       }
+                                      }
+                                     }
+                                    ]
+                                   }
+                                  }
+                                 }
+                                }
+                               ]
+                              }
+                             }
+                            }
+                           }
+                          ]
+                         }
+                        }
+                       }
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 }
+                ]
+               }
+              }
+             }
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "kind": "t1",
+   "data": {
+    "id": "m4vohgc",
+    "author": "15AA_Coder",
+    "body": "To each their own. It\u2019s there for whoever wants to use it is the point.",
+    "score": 1,
+    "created_utc": 1735754921,
+    "parent_id": "t3_1hr81kp",
+    "link_id": "t3_1hr81kp",
+    "permalink": "/r/programming/comments/1hr81kp/free_graffiti_tag_generator/m4vohgc/",
+    "replies": ""
+   }
+  }
+ ]
+}

@@ -1,0 +1,576 @@
+{
+ "id": 35646199,
+ "author": "hrldcpr",
+ "text": null,
+ "type": "story",
+ "points": 954,
+ "created_at_i": 1682024274,
+ "parent_id": null,
+ "story_id": 35646199,
+ "title": "Spinning Diagrams with CSS",
+ "url": "https://x.st/spinning-diagrams-with-css/",
+ "children": [
+  {
+   "id": 35646236,
+   "author": "hrldcpr",
+   "text": "Some commenters on HN and Twitter were curious how I made the spinning diagrams in a previous thing I wrote, so 8 months later I finally wrote down an explanation.<p>(Previous HN thread here - <a href=\"https:&#x2F;&#x2F;news.ycombinator.com&#x2F;item?id=32528769\" rel=\"nofollow\">https:&#x2F;&#x2F;news.ycombinator.com&#x2F;item?id=32528769</a> )",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682024387,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": [
+    {
+     "id": 35647179,
+     "author": "cloudking",
+     "text": "Awesome work, we really don&#x27;t need Flash anymore :)",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682028714,
+     "parent_id": 35646236,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": []
+    },
+    {
+     "id": 35647980,
+     "author": "ad404b8a372f2b9",
+     "text": "This is fantastic,  do you have any other interesting techniques for displaying math?<p>I never thought to augment plain old equations like that, it&#x27;s making my mind bubble.",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682033603,
+     "parent_id": 35646236,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": []
+    },
+    {
+     "id": 35648023,
+     "author": "netsharc",
+     "text": "Really neat. Would it be possible to make the letters go gray when they go &quot;behind the cube&quot; from POV of the camera?",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682033872,
+     "parent_id": 35646236,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": [
+      {
+       "id": 35648126,
+       "author": "kilovoltaire",
+       "text": "Oh yeah that would look cool\u2026<p>Possibly transparent faces of the cube with a particular `mix-blend-mode` that leaves the background color alone but dims letters that get behind it?<p>(That&#x27;s just a wild guess, I don&#x27;t know if it&#x27;s actually possible.)",
+       "type": "comment",
+       "points": null,
+       "created_at_i": 1682034726,
+       "parent_id": 35648023,
+       "story_id": 35646199,
+       "title": null,
+       "url": null,
+       "children": [
+        {
+         "id": 35649625,
+         "author": "fwlr",
+         "text": "Faces of the cube with the same color as the background and opacity 0.2 would almost certainly work. My next thought is duplicate the original cube, remove the characters from the duplicate cube and set the color on the duplicate only, then move the duplicate cube back one pixel in the z direction.",
+         "type": "comment",
+         "points": null,
+         "created_at_i": 1682048679,
+         "parent_id": 35648126,
+         "story_id": 35646199,
+         "title": null,
+         "url": null,
+         "children": [
+          {
+           "id": 35650171,
+           "author": "kilovoltaire",
+           "text": "Ah yeah faces with same color as background and low opacity sounds like a good approach.<p>Here&#x27;s an editable copy of the code if anyone sees this and wants to try adding the faces - <a href=\"https:&#x2F;&#x2F;jsfiddle.net&#x2F;t0crk5do&#x2F;\" rel=\"nofollow\">https:&#x2F;&#x2F;jsfiddle.net&#x2F;t0crk5do&#x2F;</a>",
+           "type": "comment",
+           "points": null,
+           "created_at_i": 1682056162,
+           "parent_id": 35649625,
+           "story_id": 35646199,
+           "title": null,
+           "url": null,
+           "children": []
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": 35648609,
+     "author": "pjot",
+     "text": "The spinning dimension adds such an information dense layer to the sum of cubes examples - a fantastic display of what is good data visualization.<p>Also, I\u2019m quite jealous of your one letter domain.",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682038923,
+     "parent_id": 35646236,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": [
+      {
+       "id": 35649407,
+       "author": "kilovoltaire",
+       "text": "Thanks!",
+       "type": "comment",
+       "points": null,
+       "created_at_i": 1682046743,
+       "parent_id": 35648609,
+       "story_id": 35646199,
+       "title": null,
+       "url": null,
+       "children": []
+      }
+     ]
+    },
+    {
+     "id": 35649507,
+     "author": "TimedToasts",
+     "text": "I enjoyed the part referencing selected&#x2F;highlighted areas rotating &#x27;correctly&#x27;.  I had to try it and it was just as pleasing as you said it would be.<p>Kudos for the write-up and kudos to the anonymous devs out there who wrote that portion of browser code.",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682047553,
+     "parent_id": 35646236,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": []
+    }
+   ]
+  },
+  {
+   "id": 35647332,
+   "author": "efields",
+   "text": "Now make it respond to touch",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682029369,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": [
+    {
+     "id": 35650050,
+     "author": "tomcam",
+     "text": "Hey, you&#x27;re pretty smart--why not give it a spin (ahem) yourself?",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682054595,
+     "parent_id": 35647332,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": []
+    },
+    {
+     "id": 35650366,
+     "author": "gondaloof",
+     "text": "It&#x27;s actually not terribly difficult, even without JavaScript if you use the new scroll-linked CSS animations and a fake&#x2F;hidden scrollable area (but without JS, the rotation would be limited to the scroll area itself)",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682058360,
+     "parent_id": 35647332,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": []
+    }
+   ]
+  },
+  {
+   "id": 35647412,
+   "author": "efortis",
+   "text": "Here&#x27;s a fluid-width cube carousel you can stop at its faces:<p><a href=\"https:&#x2F;&#x2F;ericfortis.github.io&#x2F;web-animations&#x2F;#-fluid-3d-cube-carousel\" rel=\"nofollow\">https:&#x2F;&#x2F;ericfortis.github.io&#x2F;web-animations&#x2F;#-fluid-3d-cube-...</a><p>Source:<p><a href=\"https:&#x2F;&#x2F;github.com&#x2F;ericfortis&#x2F;web-animations&#x2F;blob&#x2F;main&#x2F;3d-carousel.js\">https:&#x2F;&#x2F;github.com&#x2F;ericfortis&#x2F;web-animations&#x2F;blob&#x2F;main&#x2F;3d-ca...</a>",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682029878,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": [
+    {
+     "id": 35647663,
+     "author": "whitten",
+     "text": "These are amazing animations using CSS",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682031476,
+     "parent_id": 35647412,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": [
+      {
+       "id": 35647718,
+       "author": "efortis",
+       "text": "Thank you!",
+       "type": "comment",
+       "points": null,
+       "created_at_i": 1682031820,
+       "parent_id": 35647663,
+       "story_id": 35646199,
+       "title": null,
+       "url": null,
+       "children": []
+      }
+     ]
+    },
+    {
+     "id": 35649865,
+     "author": "undefuser",
+     "text": "Does it work with more than 4 faces while keeping 90 degree turns?",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682051964,
+     "parent_id": 35647412,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": [
+      {
+       "id": 35651388,
+       "author": "account42",
+       "text": "You could transition to a different cube that just happens to share an identical face when that face is shown front on.",
+       "type": "comment",
+       "points": null,
+       "created_at_i": 1682068419,
+       "parent_id": 35649865,
+       "story_id": 35646199,
+       "title": null,
+       "url": null,
+       "children": []
+      }
+     ]
+    },
+    {
+     "id": 35656909,
+     "author": "drdebug",
+     "text": "FYI, contrarily to the original post, this does not work with javascript disabled.",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682097155,
+     "parent_id": 35647412,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": []
+    }
+   ]
+  },
+  {
+   "id": 35647780,
+   "author": "samstave",
+   "text": "Maze runnner. interactions.",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682032392,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  },
+  {
+   "id": 35648000,
+   "author": "throwaway14356",
+   "text": "i made some n dimensional chart one time. it starts with the usual 2D x,y,z axes then rotates as if a cube to the next chart keeping the dots in the same 3D spot ending in 2D and on to the next chart :)<p>(using css where possible ofc)",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682033716,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  },
+  {
+   "id": 35648318,
+   "author": "robbywashere_",
+   "text": "If Leonardo Da Vinci knew css",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682036477,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": [
+    {
+     "id": 35648774,
+     "author": "jaza",
+     "text": "He would never have finished Vitruvian Man, he would have wasted too much time trying to get it looking perfect across all browsers &#x2F; devices &#x2F; zoom levels.",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682040293,
+     "parent_id": 35648318,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": []
+    },
+    {
+     "id": 35649249,
+     "author": "sakesun",
+     "text": "If Euclid knew css",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682045354,
+     "parent_id": 35648318,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": []
+    }
+   ]
+  },
+  {
+   "id": 35648505,
+   "author": "asimpletune",
+   "text": "You can do so much with pure css. Using checkboxes elements to toggle menus comes to mind as one of the lowest hanging fruits. Also detail elements are great.",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682038026,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": [
+    {
+     "id": 35650277,
+     "author": "robin_reala",
+     "text": "As much as I like the idea of checkbox toggled panels, it\u2019s worth pointing out that that technique is inaccessible.",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682057519,
+     "parent_id": 35648505,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": [
+      {
+       "id": 35650948,
+       "author": "asimpletune",
+       "text": "Really? Can you explain this a little more? If memory serves I use close&#x2F;open check boxes that have labels with descriptive aria and IDs. Then toggling one hides itself and reveals the other.",
+       "type": "comment",
+       "points": null,
+       "created_at_i": 1682063929,
+       "parent_id": 35650277,
+       "story_id": 35646199,
+       "title": null,
+       "url": null,
+       "children": [
+        {
+         "id": 35651073,
+         "author": "robin_reala",
+         "text": "Typically you\u2019d want to toggle aria-expanded to give more hints to users as to what\u2019s actually happening. You also can\u2019t trap focus into the menu purely with CSS, at a minimum you\u2019ll need to use some JS to set an inert attribute. More info &#x2F; examples here: <a href=\"https:&#x2F;&#x2F;adrianroselli.com&#x2F;2023&#x2F;03&#x2F;css-only-widgets-are-inaccessible.html#Disclosures\" rel=\"nofollow\">https:&#x2F;&#x2F;adrianroselli.com&#x2F;2023&#x2F;03&#x2F;css-only-widgets-are-inacc...</a>",
+         "type": "comment",
+         "points": null,
+         "created_at_i": 1682065342,
+         "parent_id": 35650948,
+         "story_id": 35646199,
+         "title": null,
+         "url": null,
+         "children": [
+          {
+           "id": 35651403,
+           "author": "account42",
+           "text": "You can do that as progressive enhancement on top of the CSS-only checkbox solution though.",
+           "type": "comment",
+           "points": null,
+           "created_at_i": 1682068624,
+           "parent_id": 35651073,
+           "story_id": 35646199,
+           "title": null,
+           "url": null,
+           "children": []
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 35649030,
+   "author": "xyst",
+   "text": "I wonder what a screen reader reads out when it encounters this",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682043055,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": [
+    {
+     "id": 35650356,
+     "author": "gondaloof",
+     "text": "CSS is largely ignored by readers with few exceptions (`transform` is ignored, `display: none` excludes the text).<p>You can definitely make this accessible but that alone is a whole exercise. The best bet would be to use MathML-in-HTML and hope that the reader supports it.",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682058253,
+     "parent_id": 35649030,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": []
+    }
+   ]
+  },
+  {
+   "id": 35649820,
+   "author": "xmppfans",
+   "text": "It is very cool!",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682051481,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  },
+  {
+   "id": 35649938,
+   "author": "Cypher",
+   "text": "It&#x27;s nice",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682052913,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  },
+  {
+   "id": 35650100,
+   "author": "packetslave",
+   "text": "The pyramid animation at the top reminds me of 11:30 in this video: <a href=\"https:&#x2F;&#x2F;youtu.be&#x2F;q6MJSfjXUgQ?t=690\" rel=\"nofollow\">https:&#x2F;&#x2F;youtu.be&#x2F;q6MJSfjXUgQ?t=690</a><p>...which is the same 2D&#x2F;3D illusion, but made with, you know... humans.",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682055332,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": [
+    {
+     "id": 35650771,
+     "author": "JBiserkov",
+     "text": "HTML = Humans That Move Linearly",
+     "type": "comment",
+     "points": null,
+     "created_at_i": 1682062254,
+     "parent_id": 35650100,
+     "story_id": 35646199,
+     "title": null,
+     "url": null,
+     "children": []
+    }
+   ]
+  },
+  {
+   "id": 35650728,
+   "author": "unwind",
+   "text": "This is awesome in (for me) at least two dimensions at the same time: it&#x27;s a very interesting way of visualizing the actual math concept going on, by making the equation 3D to match what it&#x27;s modelling. At the same time, it&#x27;s very impressive technically that this can be done at all, and done without active per-frame custom code.<p>That this amount of &quot;whoa that&#x27;s not a 2D document&quot; can be done by the web&#x27;s standard stylizing technology is amazing. I&#x27;m not (again, personally) 100% convinced it <i>should</i> be this amazing[*], but that&#x27;s another discussion.<p>Well done.<p>[*]: I&#x27;m just afraid of the complexity level in modern browsers, that&#x27;s the other side of the &quot;wow it can do that?&quot; coin.",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682061976,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  },
+  {
+   "id": 35651490,
+   "author": "Giorgi",
+   "text": "Damn is that 1 symbol domain?",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682069416,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  },
+  {
+   "id": 35651852,
+   "author": "dist-epoch",
+   "text": "On one hand people are in awe at this, on the other they complain how bloated browsers are and how much functionality is crammed in them and how they wish for a simple &quot;document only web&quot;.<p>Pick one.",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682072931,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  },
+  {
+   "id": 35652062,
+   "author": "myfonj",
+   "text": "I have used the same approach for plotting named colours in RGB cube [1]<p>[1]: <a href=\"https:&#x2F;&#x2F;codepen.io&#x2F;myf&#x2F;full&#x2F;poyoyLr\" rel=\"nofollow\">https:&#x2F;&#x2F;codepen.io&#x2F;myf&#x2F;full&#x2F;poyoyLr</a>",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682074902,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  },
+  {
+   "id": 35652195,
+   "author": "sideproject",
+   "text": "I&#x27;m more impressed with the domain name.",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682076108,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  },
+  {
+   "id": 35654066,
+   "author": "Benney_",
+   "text": "3D CSS is actually super powerful, and once you wrap your head around how transforms interact with each other you can use it like any other 3D library.<p>Me and a friend made a game using 3D CSS a few years ago: <a href=\"https:&#x2F;&#x2F;js13kgames.com&#x2F;entries&#x2F;3dc5s\" rel=\"nofollow\">https:&#x2F;&#x2F;js13kgames.com&#x2F;entries&#x2F;3dc5s</a>.<p>I&#x27;m not sure I&#x27;d ever use it again for something that large as it&#x27;s a hell of a lot of work but so satisfying once you see the monstrosity you&#x27;ve created running!",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682086458,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  },
+  {
+   "id": 35655132,
+   "author": "ramesh31",
+   "text": "Great example of how absurdly powerful (yet simple) CSS is. Try doing this in one line with literally any other UI technology in existence.",
+   "type": "comment",
+   "points": null,
+   "created_at_i": 1682090600,
+   "parent_id": 35646199,
+   "story_id": 35646199,
+   "title": null,
+   "url": null,
+   "children": []
+  }
+ ]
+}
