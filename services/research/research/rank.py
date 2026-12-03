@@ -14,7 +14,10 @@ PRIORITY = (
     'context',
     'visual',
 )
-PER_SOURCE = 3
+PER_SOURCE = 4
+# a thin dossier may take more than PER_SOURCE chunks from one page, but only up to this many
+MIN_CHUNKS = 8
+MAX_CHUNKS = 20
 
 _WS = re.compile(r'\s+')
 _ORDER = {label: i for i, label in enumerate(PRIORITY)}
@@ -47,8 +50,8 @@ def rank_findings(findings: list[Finding], target_chars: int) -> list[DossierChu
 
     chunks: list[DossierChunk] = []
     used = 0
-    for f in first + overflow:
-        if used + len(f.text) > target_chars:
+    for f, limit in [(f, MAX_CHUNKS) for f in first] + [(f, MIN_CHUNKS) for f in overflow]:
+        if len(chunks) >= limit or used + len(f.text) > target_chars:
             continue
         used += len(f.text)
         chunks.append(

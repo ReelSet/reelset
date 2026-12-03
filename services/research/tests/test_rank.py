@@ -46,9 +46,24 @@ def test_rank_priority_and_cap():
     assert rank_findings([], target_chars=5000) == []
 
 
-def test_rank_diversity_three_per_source():
+def test_rank_per_source_cap_is_hard_once_eight_chunks_exist():
+    from research.rank import MIN_CHUNKS, PER_SOURCE
+
+    assert PER_SOURCE == 4 and MIN_CHUNKS == 8
     a = 'https://a.example/post'
-    findings = [f('counterpoint', f'Critic {i} disagrees with the claim.', a) for i in range(5)]
+    findings = [f('counterpoint', f'Critic {i} disagrees with the claim.', a) for i in range(9)]
+    findings += [f('fact', f'Fact {i} about it.', f'https://s{i}.example') for i in range(4)]
+
+    chunks = rank_findings(findings, target_chars=10_000)
+    assert [c.source_url for c in chunks] == [a] * 4 + [f'https://s{i}.example' for i in range(4)]
+    assert [c.text for c in chunks[:4]] == [
+        f'Critic {i} disagrees with the claim.' for i in range(4)
+    ]
+
+
+def test_rank_overflow_fills_back_only_up_to_eight():
+    a = 'https://a.example/post'
+    findings = [f('counterpoint', f'Critic {i} disagrees with the claim.', a) for i in range(10)]
     findings.append(f('fact', 'The project is MIT licensed.', 'https://b.example', 'B'))
     findings.append(f('context', 'It follows an older tool.', 'https://c.example', 'C'))
 
@@ -57,18 +72,29 @@ def test_rank_diversity_three_per_source():
         (a, 'counterpoint'),
         (a, 'counterpoint'),
         (a, 'counterpoint'),
+        (a, 'counterpoint'),
         ('https://b.example', 'fact'),
         ('https://c.example', 'context'),
         (a, 'counterpoint'),
         (a, 'counterpoint'),
     ]
-    assert [c.text for c in chunks[:3]] == [
-        f'Critic {i} disagrees with the claim.' for i in range(3)
+    assert [c.text for c in chunks[6:]] == [
+        f'Critic {i} disagrees with the claim.' for i in (4, 5)
     ]
 
-    first_five = sum(len(c.text) for c in chunks[:5])
-    tight = rank_findings(findings, target_chars=first_five)
-    assert [c.source_url for c in tight] == [a, a, a, 'https://b.example', 'https://c.example']
+    first_six = sum(len(c.text) for c in chunks[:6])
+    tight = rank_findings(findings, target_chars=first_six)
+    assert [c.source_url for c in tight] == [a, a, a, a, 'https://b.example', 'https://c.example']
+
+
+def test_rank_total_cap_is_twenty_chunks():
+    from research.rank import MAX_CHUNKS
+
+    assert MAX_CHUNKS == 20
+    findings = [f('fact', f'Fact number {i} about it.', f'https://s{i}.example') for i in range(30)]
+    chunks = rank_findings(findings, target_chars=30_000)
+    assert len(chunks) == 20
+    assert [c.source_url for c in chunks] == [f'https://s{i}.example' for i in range(20)]
 
 
 def test_chunk_carries_the_findings_verbatim_excerpt():
