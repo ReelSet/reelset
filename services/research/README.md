@@ -33,8 +33,8 @@ Verified on macOS with OrbStack (4 GB VM). Run every command from `services/rese
    curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8088/v1/jobs/<jobId>
    ```
 
-   A job with that budget takes about 80 to 150 seconds and costs about $0.01 to $0.03 with the
-   default model (`claude-haiku-5-5`).
+   Measured on four Lab runs (2026-12-03, default model `claude-haiku-5-5`, default budget): a
+   job took 34 to 88 seconds and cost $0.005 to $0.016.
 
 6. Stop: `docker compose down` (images are kept; add `--rmi local` to remove them).
 
@@ -56,8 +56,9 @@ The Lab (`npm --prefix lab run start`, http://127.0.0.1:4317) calls this service
 
 1. Set up `services/research/.env` as above, and put the same `RESEARCH_TOKEN` value in the
    repo root `.env.local` (git-ignored), which is where the Lab reads its keys. Copy it with a
-   pipe, never by printing it:
-   `grep '^RESEARCH_TOKEN=' services/research/.env >> .env.local`.
+   pipe, never by printing it. The leading `echo` guards against a last line in `.env.local`
+   that has no newline, which would otherwise glue the two lines together:
+   `{ echo; grep '^RESEARCH_TOKEN=' services/research/.env; } >> .env.local`.
 2. From the repo root: `npm --prefix lab run research:up` (also `research:down` and
    `research:logs`; they run `docker compose -f ../services/research/docker-compose.yml`).
 3. Wait for `curl -s http://127.0.0.1:8088/health` to answer `{"ok":true,...}`.
@@ -67,63 +68,118 @@ The Lab (`npm --prefix lab run start`, http://127.0.0.1:4317) calls this service
 ## Dossier chunks
 
 Each chunk in `dossier.chunks` carries `label`, `text`, `sourceUrl`, `sourceTitle` and
-`excerpt`. Only `excerpt` is verified: it is a verbatim quote that the extractor checked against
-the source text. `text` is the model's paraphrase of that quote and can add details the excerpt
+`excerpt`. Only `excerpt` is verified: the extractor checked that it appears in the source text,
+ignoring case, whitespace and typographic differences (curly against straight quotes, dashes,
+non-breaking and other Unicode spaces, zero-width characters); the stored excerpt is the model's
+copy, unchanged. `text` is the model's paraphrase of that quote and can add details the excerpt
 does not contain, so treat it as unverified and review it against the excerpt before using it as
 fact.
+
+## What the pipeline reads and keeps
+
+- Plan and extract calls run `claude-haiku-5-5` with thinking disabled (Sonnet 5.5 and Opus 5.5
+  cannot disable it and get effort `low`). With Haiku's default adaptive thinking, thinking took
+  about half of each call's output tokens, and it counts against `max_tokens`. Caps: plan 8,000
+  tokens, extract 16,000 tokens per batch. Each call logs its `stop_reason` and output token
+  count. 429, 529, 5xx and timeouts are retried twice (1 s then 2 s, or the `retry-after` header).
+- A truncated plan keeps the queries it got through (`plan truncated, kept N salvaged queries`);
+  an unreadable plan falls back to default queries (`plan fell back to default queries`). Fewer
+  than 3 queries are topped up from the defaults; repo defaults use the repo name without the
+  owner (`<name> review`, `<name> benchmark`, `<name> discussion`).
+- Source filter: linked pages, deep reads and search hits on LinkedIn, X/Twitter, Facebook,
+  Instagram, TikTok, Pinterest and Quora are skipped. A search hit or deep read is read only when
+  its title, snippet or URL contains an item word (the repo name without the owner, and words of
+  4 or more letters from the item's and its mentions' titles that are not generic, such as
+  "language" or "software"). Skipped
+  hits stay in `dossier.searches`; each kind of skip adds one warning with a count. The item's
+  own links are exempt from the word check, and an item with no distinctive words lets
+  everything through.
+- The extractor is told the item's URL and a short description (the first 600 characters of the
+  first mention's body, or of the first gathered text) and to report only findings about that
+  item; a source about something else gives at most one `context` finding that names the
+  comparison.
+- Ranking keeps at most 4 chunks per source URL (more only while the dossier has fewer than 8)
+  and at most 20 chunks in total, within `targetChars`.
+- The Lab caches dossiers under a key that includes `PIPELINE_VERSION` in
+  `lab/server/stages/ingest/research.ts`. Bump it whenever this service's output changes, or a
+  Live-off run in the Lab replays dossiers the old service produced.
 
 ## Phase 1 A/B protocol
 
 The question: does a script written with the research dossier beat the script written from the
-old evidence alone? Judge it blind, per source kind, before anything ships to prod.
+old evidence alone? Judge it blind, per source kind, before anything ships to prod. The A/B runs
+on `claude-haiku-5-5` (the prod default) for the research step and both scripts.
 
 Graph `research-ab` in the Lab runs one item down two branches: A is `evidence` + `images` to
-`script_a`; B is `evidence` to `research` to `script_b`. `compare` shows the two narrations
-blind as X and Y. Both script nodes use the same model, so only the evidence differs.
+`script_a` ("Script 1"); B is `evidence` to `research` to `script_b` ("Script 2"). Branch B's
+prompt keeps every chunk A's prompt had, in the same order, and the dossier only fills the room
+left in prod's prompt budget (40 chunks, 28,000 characters); the `research` node shows "Original
+chunks in prompt: N of M" (must be M of M) and "Dossier chunks in prompt: K of L". The scripts
+use the same model and the same original chunks, but the model is sampled, so two runs on the
+same evidence also differ; step 3 measures that noise.
 
 1. Start the service and the Lab (see "Run from the Lab").
 2. In the Lab's Prod data panel pick about 20 items for one source kind (for example `github`
    repos, or `hn` stories that link to an article). Prefer items with several mentions and a
    real linked page. Do one kind at a time.
-3. Open graph `research-ab`, put the item's id in the `fetch` node (`dbItemId`).
-4. Turn Live on for `research`, `script_a` and `script_b`. All nodes ship with Live off. With
+3. Noise check: pick 2 of those items and run side A twice on each (Live on for `script_a`
+   only). Judge each A-against-A pair the same way as below. If you can tell the two A runs
+   apart as often as A from B, the A/B cannot show a difference for this kind.
+4. Open graph `research-ab`, put the item's id in the `fetch` node (`dbItemId`).
+5. Turn Live on for `research`, `script_a` and `script_b`. All nodes ship with Live off. With
    Live off a prod item replays prod's saved script on BOTH sides, so the comparison means
    nothing.
-5. Run. Read the blind diff in `compare` (X against Y) out loud and pick a winner on hook,
-   pacing, clarity and what you learned. Write the verdict down before you look further.
-6. Reveal: open the `compare` node's output JSON. `report.reveal` says which of X and Y is
+6. Run. Judge ONLY from the `compare` node: read the blind diff (X against Y) out loud and pick
+   a winner on hook, pacing, clarity and what you learned. Do not open the script or research
+   nodes until the verdict is written down: blind holds only inside `compare`.
+7. Reveal: open the `compare` node's output JSON. `report.reveal` says which of X and Y is
    `old` (A) and which is `new` (B, with research); `report.scores` has the depth scorecard.
-   Record both in the table below.
-7. Spot check the B script: for each claim that cites a research chunk, read that chunk's
-   verified quote in the `research` node's "Findings" preview. Only the excerpt is verified
-   word for word against its page; the statement beside it is the model's paraphrase and is
-   not verified. Note any claim its quote does not support.
+   Record both in the table below. The scorecard is biased: unlabelled prod chunks such as HN
+   or Reddit comments score 0 for `attributedOpinions` and `claimsFromNonPrimary`, so it
+   favours B by construction. It must not decide the verdict.
+8. Spot check the B script: for each claim that cites a research chunk, read that chunk's
+   excerpt in the `research` node's "Findings" preview. The excerpt was checked against its
+   page ignoring case, whitespace and typographic quotes; the statement beside it is the
+   model's paraphrase and is not verified. Count every B claim its excerpt does not support.
+9. Notes: copy the `research` node's warnings into the Notes column (plan truncated or fell
+   back, extract batches truncated, findings dropped, hosts or hits skipped, "Prompt budget"),
+   so a degraded research run is not read as "research is not useful".
 
-Decision rule: move on for a source kind only when the research scripts win at least 70% of the
-blind pairs for that kind (14 of 20). Below that, change the research step and run the kind
-again.
+Decision rule, per source kind:
+
+- A win for B whose script has an unsupported claim counts as a loss for B.
+- A tie is not a win.
+- More than 1 unsupported B claim per 20 pairs fails the kind outright.
+- Move on for a kind only when B wins at least 70% of the blind pairs (14 of 20) under these
+  rules. Below that, change the research step and run the kind again.
+- Wins in `statement` chunk mode are not evidence for prod: prod would use `excerpt`.
 
 `chunkMode` on the `research` node picks what the script sees: `excerpt` (default, the
 verified quote only) or `statement` (the paraphrase plus the quote). To compare the two on an
-item you already ran, set `chunkMode`, turn Live OFF on `research` and `script_a` and keep it
-on for `script_b`. The research call then replays from the Lab cache at no cost (chunk mode is
-not part of the cache key) and only `script_b` is paid again. Live on always makes a new paid
-call, it never reads the cache.
+item, first run it once with Live on for `research`, `script_a` and `script_b`. Then set
+`chunkMode`, turn Live OFF on `research` and `script_a` and keep it on for `script_b`. The
+research call replays from the Lab cache at no cost (chunk mode is not part of the cache key)
+and only `script_b` is paid again. Without that earlier Live run of the same item, `research`
+has nothing cached and `script_a` with Live off replays prod's saved script, not a fresh A.
+Live on always makes a new paid call, it never reads the cache.
 
-Cost, measured on one real run (2026-12-03, GitHub repo item with 3 mentions, every model
-`claude-haiku-5-5` at effort `medium`, research budget defaults 0.15 USD, 4 searches, 8 pages):
+Cost, measured on four real runs of `research-ab` (2026-12-03, after the fix wave; every
+model `claude-haiku-5-5`, research with thinking disabled, scripts at prod's effort `medium`;
+research budget defaults 0.15 USD, 4 searches, 8 pages). Time is each node's wall time.
 
-| Node       | Cost   | Time  | Notes                                        |
-| ---------- | ------ | ----- | -------------------------------------------- |
-| `research` | $0.024 | 147 s | 2 searches, 6 pages, 29 findings, 5.3k chars |
-| `script_a` | $0.014 | 99 s  | 2 Claude calls (one style rewrite)           |
-| `script_b` | $0.014 | 99 s  | 2 Claude calls (one style rewrite)           |
-| Whole run  | $0.052 | 263 s |                                              |
+| Item (kind)                   | `research`    | `script_a`   | `script_b`    | Whole run |
+| ----------------------------- | ------------- | ------------ | ------------- | --------- |
+| GitHub repo, 2 mentions       | $0.016, 88 s  | $0.009, 63 s | $0.016, 113 s | $0.041    |
+| HN story linking an article   | $0.005, 34 s  | $0.009, 74 s | $0.011, 86 s  | $0.025    |
+| same HN story, after a tuning | $0.007, 51 s  | $0.004, 31 s | $0.010, 71 s  | $0.021    |
+| Reddit post                   | $0.007, 46 s  | $0.012, 90 s | $0.008, 62 s  | $0.027    |
 
-So a 20-item pass for one kind costs about $1 with Haiku. Each script call is about $0.007
-and most of it is output tokens (about 11k per call at effort `medium`); a style rewrite
-doubles it, and up to 3 attempts are allowed. With `claude-sonnet-5-5` the script calls cost
-about 20 times more (about $0.15 each), so about $0.30 per side per item.
+Research found 14 to 20 dossier chunks (2.6k to 4.7k characters) per item, all of which fit
+the prompt beside every original chunk. A whole run is $0.02 to $0.04, so a 20-item pass for
+one kind costs about $0.50 to $0.80 with Haiku (an estimate from these four runs). Script cost
+is mostly output tokens and varies with style rewrites (up to 3 attempts). With
+`claude-sonnet-5-5` a script call costs about 20 times more, an estimate of about $0.14 per
+call, so about $0.30 per side per item.
 
 Results (one row per item; verdict is the blind pick, reveal is what X was):
 
@@ -131,7 +187,7 @@ Results (one row per item; verdict is the blind pick, reveal is what X was):
 | ---- | ---- | ---- | ----------------- | ----- | ---------------- | -------------------- | ----- |
 |      |      |      |                   |       |                  |                      |       |
 
-Tally per kind: new wins / pairs = __ / 20 (gate: 70%).
+Tally per kind: new wins / pairs = __ / 20 (gate: 70%, after the rules above).
 
 ## Tests
 
@@ -154,8 +210,8 @@ host is logged.
 What the in-browser guard does NOT see (a container probe in Task 7b confirmed the first two):
 
 - redirect hops: a public URL that answers 302 to a private address is followed by Chromium
-  without consulting the guard (Playwright never routes redirects), for images, `fetch` and
-  navigations alike;
+  without consulting the guard (Playwright never routes redirects). The probe showed this for
+  images and `fetch`; top-level navigations were not probed and are assumed to behave the same;
 - websockets opened from web workers (only page-level websockets are routed);
 - WebRTC traffic;
 - DNS rebinding between the guard's lookup and Chromium's own;
@@ -174,6 +230,15 @@ is REQUIRED:
   - link-local 169.254.0.0/16 (cloud metadata endpoints)
   - carrier-grade NAT 100.64.0.0/10
   - host loopback (127.0.0.0/8, ::1, and the host gateway address)
+
+Prompt injection: every fetched text reaches the model inside an `<untrusted_source>` block
+(spaced or upper-case closing tags in page text are defused), and the system prompts say to
+ignore instructions found there. The grounding check only proves an excerpt appears in its page
+(ignoring case, whitespace and typography): a page's injected instruction quoted as a
+finding's excerpt is KEPT as data, not rejected (a test asserts this). This deviates from the
+spec's review focus 1. The script prompt (prod's, which the Lab script stage uses) wraps every
+evidence chunk, research chunks included, as untrusted. Nothing in this service scans excerpts
+for instruction-like text.
 
 Secrets (`RESEARCH_TOKEN`, `ANTHROPIC_API_KEY`, `SEARXNG_SECRET`, `GITHUB_TOKEN`) live only in
 `.env`; `.env.example` lists names only. Never commit or log them.
