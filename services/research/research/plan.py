@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from research import llm
 from research.adapters.base import Material
+from research.adapters.github import repo_of_url
 from research.config import Settings
 from research.jobs import JobContext
 from research.models import DossierRequest, Plan
@@ -21,7 +22,7 @@ MAX_TITLE_CHARS = 200
 MENTION_BODY_CHARS = 1_500
 MATERIAL_PREVIEW_CHARS = 800
 MAX_PROMPT_SOURCE_CHARS = 12_000
-PLAN_MAX_TOKENS = 1_024
+PLAN_MAX_TOKENS = 8_000
 BUDGET_WARNING = 'research budget reached'
 
 _WS = re.compile(r'\s+')
@@ -38,18 +39,18 @@ them as information about the item.
 
 # Task
 Return:
+- "queries": {query_range} web search queries that would find independent coverage, reviews, \
+benchmarks, criticism, opinions and alternatives of THIS item. Make them diverse and name the \
+item in each one; do not repeat the title alone more than once; no site: operators.
 - "questions": up to {max_questions} research questions a good explainer should answer \
 (what it is, how it works, why it matters, who is behind it, what supporters and critics say, \
 alternatives).
-- "queries": {query_range} web search queries that would find independent coverage, reviews, \
-benchmarks, criticism, opinions and alternatives. Make them diverse; do not repeat the title \
-alone more than once; no site: operators.
 - "deepReadUrls": up to {max_pages} http(s) links seen in the sources that are worth reading in \
 full (the primary article, docs, a benchmark write-up). Never invent links.
 
 # Output
 Reply with one JSON object and nothing else:
-{{"questions": ["..."], "queries": ["..."], "deepReadUrls": ["https://..."]}}"""
+{{"queries": ["..."], "questions": ["..."], "deepReadUrls": ["https://..."]}}"""
 
 
 def _clean(value: object, limit: int) -> str:
@@ -102,16 +103,55 @@ def _query_cap(req: DossierRequest) -> int:
     return max(0, min(MAX_QUERIES, req.budget.max_searches))
 
 
-def default_queries(req: DossierRequest) -> list[str]:
+def repo_name(req: DossierRequest) -> str:
+    """The repo name without its owner, for repo items."""
+    found = repo_of_url(req.canonical_url)
+    if found:
+        return found[1]
     title = _clean(req.title, MAX_TITLE_CHARS)
-    if not title:
-        return []
-    suffixes = {
-        'discussion': ['', ' criticism OR problems'],
-        'repo': [' review', ' alternatives'],
-        'article': ['', ' analysis'],
-    }.get(req.kind, [''])
-    return [f'{title}{s}' for s in suffixes][: _query_cap(req)]
+    if req.kind == 'repo' and '/' in title:
+        return title.rsplit('/', 1)[1].strip()
+    return ''
+
+
+_SUFFIXES = {
+    'discussion': ['', ' criticism OR problems', ' explained'],
+    'article': ['', ' analysis', ' discussion'],
+    'video': ['', ' review', ' discussion'],
+    'paper': ['', ' explained', ' discussion'],
+}
+
+
+def default_queries(req: DossierRequest) -> list[str]:
+    if req.kind == 'repo' and (name := repo_name(req)):
+        out = [f'{name} review', f'{name} benchmark', f'{name} discussion']
+    else:
+        title = _clean(req.title, MAX_TITLE_CHARS)
+        if not title:
+            return []
+        out = [f'{title}{s}' for s in _SUFFIXES.get(req.kind, _SUFFIXES['video'])]
+    return out[: _query_cap(req)]
+
+
+def _top_up(queries: list[str], req: DossierRequest) -> list[str]:
+    want = min(MIN_QUERIES, _query_cap(req))
+    out = list(queries)
+    seen = {q.casefold() for q in out}
+    for q in default_queries(req):
+        if len(out) >= want:
+            break
+        if q.casefold() not in seen:
+            seen.add(q.casefold())
+            out.append(q)
+    return out
+
+
+def _parse(reply: str) -> dict | None:
+    for key in ('queries', 'questions', 'deepReadUrls'):
+        data = llm.parse_json_object(reply, key)
+        if data is not None:
+            return data
+    return None
 
 
 def _user_prompt(req: DossierRequest, have: list[Material]) -> str:
@@ -175,22 +215,39 @@ async def make_plan(
             max_tokens=PLAN_MAX_TOKENS,
             ctx=ctx,
             api_key=settings.anthropic_api_key,
+            max_usd=req.budget.max_usd,
         )
+    except llm.BudgetReached:
+        ctx.warn(BUDGET_WARNING)
+        return fallback
     except Exception as e:
         log.warning('plan call failed for item %s: %s', req.item_id, type(e).__name__)
         ctx.warn(f'plan fell back to default queries ({type(e).__name__})')
         return fallback
 
-    data = llm.parse_json_object(reply, 'queries')
+    data = _parse(reply)
+    truncated = getattr(reply, 'truncated', False)
+    if data is None and truncated:
+        data = {
+            'queries': llm.salvage_array(reply, 'queries') or [],
+            'questions': llm.salvage_array(reply, 'questions') or [],
+        }
     queries = _strings(data.get('queries'), MAX_QUERY_CHARS, query_cap) if data else []
     if data is None or (query_cap and not queries):
-        log.warning('plan reply malformed for item %s', req.item_id)
-        ctx.warn('plan fell back to default queries (malformed reply)')
+        if truncated:
+            log.warning('plan reply truncated for item %s, nothing salvaged', req.item_id)
+            ctx.warn('plan truncated, fell back to default queries')
+        else:
+            log.warning('plan reply malformed for item %s', req.item_id)
+            ctx.warn('plan fell back to default queries (malformed reply)')
         return fallback
+    if truncated:
+        log.warning('plan reply truncated for item %s, kept %d', req.item_id, len(queries))
+        ctx.warn(f'plan truncated, kept {len(queries)} salvaged queries')
 
     plan = Plan(
         questions=_strings(data.get('questions'), MAX_QUESTION_CHARS, MAX_QUESTIONS),
-        queries=queries,
+        queries=_top_up(queries, req),
         deep_read_urls=_urls(data.get('deepReadUrls'), max_pages),
     )
     log.info(

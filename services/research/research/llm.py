@@ -1,3 +1,4 @@
+import asyncio
 import html
 import json
 import logging
@@ -15,19 +16,37 @@ log = logging.getLogger('research.llm')
 
 API_URL = 'https://api.anthropic.com/v1/messages'
 API_VERSION = '2023-06-01'
-TIMEOUT_S = 60.0
+TIMEOUT_S = 180.0
 CHARS_PER_TOKEN_ESTIMATE = 3
 MAX_JSON_ATTEMPTS = 50
+MAX_RETRIES = 2
+FIRST_BACKOFF_S = 1.0
+MAX_RETRY_AFTER_S = 30.0
+RETRY_STATUSES = frozenset({429, 529})
 
-# tests swap this for an httpx.MockTransport
+# Haiku 5.5 thinks by default and thinking tokens count against max_tokens while only text is
+# kept; a probe showed thinking took about half of the output budget on plan and extract calls.
+# Sonnet 5.5 and Opus 5.5 reject disabled thinking, so they get the lowest effort instead.
+THINKING_CONTROL: dict[str, dict] = {
+    'claude-haiku-5-5': {'thinking': {'type': 'disabled'}},
+    'claude-sonnet-5-5': {'output_config': {'effort': 'low'}},
+    'claude-opus-5-5': {'output_config': {'effort': 'low'}},
+}
+
+# tests swap these for an httpx.MockTransport and a no-op sleep
 _transport: httpx.AsyncBaseTransport | None = None
+_sleep = asyncio.sleep
 
 
-# complete(system, user, *, model, max_tokens, ctx, api_key) -> Completion
+# complete(system, user, *, model, max_tokens, ctx, api_key, max_usd) -> Completion
 CompleteFn = Callable[..., Awaitable[str]]
 
 
 class LlmError(RuntimeError):
+    pass
+
+
+class BudgetReached(LlmError):
     pass
 
 
@@ -122,6 +141,52 @@ def _charge(ctx: JobContext, model: str, usage: object, fallback_tokens: tuple[i
     ctx.add_cost(usd)
 
 
+def _retry_after(res: httpx.Response) -> float | None:
+    raw = res.headers.get('retry-after')
+    try:
+        value = float(raw) if raw is not None else None
+    except ValueError:
+        return None
+    if value is None or value != value or value < 0:
+        return None
+    return min(value, MAX_RETRY_AFTER_S)
+
+
+def _retryable(status: int) -> bool:
+    return status in RETRY_STATUSES or status >= 500
+
+
+async def _post(
+    headers: dict, body: dict, ctx: JobContext, max_usd: float | None
+) -> httpx.Response:
+    delay = FIRST_BACKOFF_S
+    for attempt in range(MAX_RETRIES + 1):
+        if max_usd is not None and ctx.spent_usd >= max_usd:
+            raise BudgetReached('research budget reached')
+        wait: float | None = None
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=_transport) as client:
+                res = await client.post(API_URL, headers=headers, json=body)
+        except httpx.TimeoutException as e:
+            if attempt == MAX_RETRIES:
+                raise LlmError(f'anthropic request failed: {type(e).__name__}') from None
+            reason = type(e).__name__
+        except httpx.HTTPError as e:
+            raise LlmError(f'anthropic request failed: {type(e).__name__}') from None
+        else:
+            if res.status_code == 200:
+                return res
+            if not _retryable(res.status_code) or attempt == MAX_RETRIES:
+                raise LlmError(f'anthropic http {res.status_code}')
+            reason = f'http {res.status_code}'
+            wait = _retry_after(res)
+        wait = delay if wait is None else wait
+        log.warning('anthropic %s, retry %d in %.1fs', reason, attempt + 1, wait)
+        await _sleep(wait)
+        delay *= 2
+    raise LlmError('anthropic retries exhausted')
+
+
 async def complete(
     system: str,
     user: str,
@@ -130,6 +195,7 @@ async def complete(
     max_tokens: int,
     ctx: JobContext,
     api_key: str | None = None,
+    max_usd: float | None = None,
 ) -> Completion:
     key = Settings.from_env().anthropic_api_key if api_key is None else api_key
     if not key:
@@ -144,14 +210,9 @@ async def complete(
         'max_tokens': max_tokens,
         'system': system,
         'messages': [{'role': 'user', 'content': user}],
+        **THINKING_CONTROL.get(model, {}),
     }
-    try:
-        async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=_transport) as client:
-            res = await client.post(API_URL, headers=headers, json=body)
-    except httpx.HTTPError as e:
-        raise LlmError(f'anthropic request failed: {type(e).__name__}') from None
-    if res.status_code != 200:
-        raise LlmError(f'anthropic http {res.status_code}')
+    res = await _post(headers, body, ctx, max_usd)
     try:
         data = res.json()
     except ValueError:
@@ -159,8 +220,9 @@ async def complete(
     if not isinstance(data, dict):
         raise LlmError('anthropic response was not a json object')
 
+    usage = data.get('usage')
     estimate = ((len(system) + len(user)) // CHARS_PER_TOKEN_ESTIMATE, max_tokens)
-    _charge(ctx, model, data.get('usage'), estimate)
+    _charge(ctx, model, usage, estimate)
 
     blocks = data.get('content')
     parts = [
@@ -168,7 +230,12 @@ async def complete(
         for b in (blocks if isinstance(blocks, list) else [])
         if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str)
     ]
-    truncated = data.get('stop_reason') == 'max_tokens'
+    stop = data.get('stop_reason')
+    out_tokens = _tokens(usage, 'output_tokens') if isinstance(usage, dict) else 0
+    log.info(
+        'anthropic %s: stop=%s output_tokens=%d max_tokens=%d', model, stop, out_tokens, max_tokens
+    )
+    truncated = stop == 'max_tokens'
     if truncated:
         log.warning('anthropic reply hit max_tokens (%d)', max_tokens)
     return Completion(''.join(parts), truncated)
@@ -221,12 +288,17 @@ def salvage_array(text: str, key: str) -> list | None:
         items.append(value)
 
 
-_TAG = re.compile(r'<(/?)(\s*untrusted_source)', re.I)
+_TAG = re.compile(r'<\s*(/?)\s*untrusted_source', re.I)
+
+
+def neutralise_tags(text: str) -> str:
+    """`text` with anything that could open or close an untrusted_source block defused."""
+    return _TAG.sub(lambda m: f'&lt;{m.group(1)}untrusted_source', text)
 
 
 def untrusted_block(url: str, title: str, text: str, kind: str | None = None) -> str:
     attrs = f'url="{html.escape(url, quote=True)}" title="{html.escape(title, quote=True)}"'
     if kind:
         attrs += f' kind="{html.escape(kind, quote=True)}"'
-    body = _TAG.sub(lambda m: f'&lt;{m.group(1)}{m.group(2)}', text)
+    body = neutralise_tags(text)
     return f'<untrusted_source {attrs}>\n{body}\n</untrusted_source>'

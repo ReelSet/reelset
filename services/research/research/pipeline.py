@@ -12,7 +12,7 @@ from research.adapters import article_url, without_article
 from research.adapters.base import MAX_MATERIAL_CHARS, Material
 from research.config import Settings
 from research.crawl import MAX_CONCURRENT_CRAWLS, Page
-from research.extract import extract_findings
+from research.extract import extract_findings, item_description
 from research.jobs import JobContext
 from research.models import (
     Dossier,
@@ -320,7 +320,12 @@ async def run_pipeline(req: DossierRequest, ctx: JobContext, deps: Deps) -> Doss
         item,
         'extract',
         lambda: extract_findings(
-            req, materials + page_materials, ctx, settings=settings, complete=deps.complete
+            req,
+            materials + page_materials,
+            ctx,
+            settings=settings,
+            complete=deps.complete,
+            description=item_description(req, materials),
         ),
         [],
     )

@@ -50,13 +50,15 @@ class FakeLlm:
         self.calls: list[dict] = []
         self.blocks: list[tuple[str, str, str]] = []
 
-    async def __call__(self, system, user, *, model, max_tokens, ctx, api_key=None):
+    async def __call__(self, system, user, *, model, max_tokens, ctx, api_key=None, max_usd=None):
         self.calls.append({'system': system, 'model': model, 'api_key': api_key})
         ctx.add_cost(self.cost)
         if 'You plan research' in system:
             return json.dumps(self.plan)
         findings = []
         for url, title, kind, text in _BLOCK.findall(user):
+            if kind == 'item-description':
+                continue
             url, title = html.unescape(url), html.unescape(title)
             self.blocks.append((url, kind, text))
             line = text.strip().splitlines()[0][:80]
@@ -159,7 +161,7 @@ async def test_pipeline_happy_path():
     fakes = Fakes(materials={'m1': [thread_material()]}, hits=hits, llm=llm)
     ctx, job = make_ctx()
 
-    dossier = await run_pipeline(make_req(), ctx, fakes.deps())
+    dossier = await run_pipeline(make_req(max_searches=2), ctx, fakes.deps())
 
     assert fakes.gathered == ['m1']
     assert dossier.plan.queries == ['q1', 'q2'] and dossier.plan.deep_read_urls == [BLOG]
@@ -219,7 +221,7 @@ async def test_pipeline_search_down_still_done_with_warning(monkeypatch):
     llm = FakeLlm(plan={'questions': [], 'queries': ['q1', 'q2'], 'deepReadUrls': []})
     fakes = Fakes(materials={'m1': [thread_material()]}, llm=llm)
     runner = JobRunner(lambda req, ctx: run_pipeline(req, ctx, fakes.deps(search=search)))
-    job_id = runner.submit(make_req())
+    job_id = runner.submit(make_req(max_searches=2))
     for _ in range(200):
         if runner.get(job_id).status == 'done':
             break
@@ -472,7 +474,7 @@ async def test_pipeline_end_to_end_with_real_wiring(monkeypatch):
 
     settings = make_settings(searxng_url='http://searx.test')
     app = create_app(main.build_run(settings), settings)
-    body = request_body(kind='discussion', canonicalUrl=HN, mentions=[
+    body = request_body(kind='discussion', canonicalUrl=HN, budget={'maxSearches': 1}, mentions=[
         {'id': 'm1', 'source': 'hn', 'url': HN, 'title': 'Show HN: Bun'},
     ])
     async with httpx.AsyncClient(
