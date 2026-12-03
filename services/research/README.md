@@ -122,9 +122,11 @@ same evidence also differ; step 3 measures that noise.
 2. In the Lab's Prod data panel pick about 20 items for one source kind (for example `github`
    repos, or `hn` stories that link to an article). Prefer items with several mentions and a
    real linked page. Do one kind at a time.
-3. Noise check: pick 2 of those items and run side A twice on each (Live on for `script_a`
-   only). Judge each A-against-A pair the same way as below. If you can tell the two A runs
-   apart as often as A from B, the A/B cannot show a difference for this kind.
+3. Noise check: pick 2 of those items and run them BEFORE any Live research run on them. In
+   `research-ab` turn Live on for `script_a` and `script_b` and Live off for `research`, then run
+   twice: the two `script_a` outputs are two runs of the same recipe. Judge that A-against-A pair
+   blind, the same way as below. If you can tell the two A runs apart as often as A from B, the
+   A/B cannot show a difference for this kind.
 4. Open graph `research-ab`, put the item's id in the `fetch` node (`dbItemId`).
 5. Turn Live on for `research`, `script_a` and `script_b`. All nodes ship with Live off. With
    Live off a prod item replays prod's saved script on BOTH sides, so the comparison means
