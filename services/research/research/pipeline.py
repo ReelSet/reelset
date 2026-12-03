@@ -27,6 +27,7 @@ from research.models import SearchHit as HitRecord
 from research.plan import default_queries, make_plan
 from research.rank import rank_findings
 from research.safety import assert_public_url
+from research.sources import is_denied, item_tokens, on_topic
 from research.search import (
     MAX_HIT_SNIPPET_CHARS,
     MAX_HIT_TITLE_CHARS,
@@ -73,6 +74,10 @@ def _plural(n: int, word: str) -> str:
     return f'{n} {word}' if n == 1 else f'{n} {word}s'
 
 
+def _hosts(n: int) -> str:
+    return 'a blocked host' if n == 1 else 'blocked hosts'
+
+
 def _title(text: str) -> str:
     return ' '.join((text or '').split())[:MAX_TITLE_CHARS]
 
@@ -104,19 +109,25 @@ def _mention_material(m: MentionIn, gathered: list[str]) -> Material | None:
     return Material(m.url, _title(m.title), '\n\n'.join(texts)[:MAX_MATERIAL_CHARS], kind)
 
 
-def _schedule(mentions: list[MentionIn]) -> list[MentionIn | None]:
-    """Each linked article is crawled by the first mention that points at it, not by every one."""
+def _schedule(mentions: list[MentionIn]) -> tuple[list[MentionIn | None], int]:
+    """Each linked article is crawled by the first mention that points at it, not by every one,
+    and never from a denied host. Returns the gather list and how many pages were denied."""
     scheduled: set[str] = set()
     out: list[MentionIn | None] = []
+    denied = 0
     for m in mentions:
         url = article_url(m)
+        if url and is_denied(url):
+            denied += 1
+            out.append(without_article(m))
+            continue
         if url and url_key(url) in scheduled:
             out.append(without_article(m))
             continue
         if url:
             scheduled.add(url_key(url))
         out.append(m)
-    return out
+    return out, denied
 
 
 async def _nothing() -> list[Material]:
@@ -124,7 +135,10 @@ async def _nothing() -> list[Material]:
 
 
 async def _gather(req: DossierRequest, ctx: JobContext, deps: Deps) -> list[Material]:
-    to_gather = _schedule(req.mentions)
+    to_gather, denied = _schedule(req.mentions)
+    if denied:
+        log.info('item %s: skipped %d linked pages on denied hosts', req.item_id, denied)
+        ctx.warn(f'skipped {_plural(denied, "linked page")} on {_hosts(denied)}')
     results = await asyncio.gather(
         *(deps.gather(m, deps.settings) if m else _nothing() for m in to_gather),
         return_exceptions=True,
@@ -170,8 +184,13 @@ async def _deep_reads(
         known |= {url_key(u) for u in (m.url, m.linked_url) if u}
         texts += [m.title, m.body or '', *m.extra_texts]
 
+    own = {url_key(req.canonical_url)}
+    for m in req.mentions:
+        own |= {url_key(u) for u in (m.url, m.linked_url) if u}
+    tokens = item_tokens(req)
+
     out: list[str] = []
-    refused = 0
+    refused = denied = off_topic = 0
     for url in plan.deep_read_urls:
         key = url_key(url)
         if key in have:
@@ -180,6 +199,13 @@ async def _deep_reads(
         if key not in known and not any(url in text for text in texts):
             refused += 1
             continue
+        if is_denied(url):
+            denied += 1
+            continue
+        # the item's own links are about the item even when their url does not say so
+        if key not in own and not on_topic(tokens, url):
+            off_topic += 1
+            continue
         try:
             out.append(await asyncio.to_thread(assert_public_url, url))
         except Exception:
@@ -187,6 +213,13 @@ async def _deep_reads(
     if refused:
         log.warning('item %s: refused %d deep-read urls', req.item_id, refused)
         ctx.warn(f'skipped {_plural(refused, "deep-read url")} (not in sources or not public)')
+    if denied:
+        log.info('item %s: skipped %d deep-read urls on denied hosts', req.item_id, denied)
+        ctx.warn(f'skipped {_plural(denied, "deep-read url")} on {_hosts(denied)}')
+    if off_topic:
+        log.info('item %s: skipped %d off-topic deep-read urls', req.item_id, off_topic)
+        noun = 'deep-read url' if off_topic == 1 else 'deep-read urls'
+        ctx.warn(f'skipped {off_topic} off-topic {noun}')
     return out
 
 
@@ -230,8 +263,29 @@ async def _search(
 def _targets(
     deep_reads: list[str], searches: list[SearchRecord], req: DossierRequest, ctx: JobContext
 ) -> list[_Target]:
+    tokens = item_tokens(req)
+    denied: set[str] = set()
+    off_topic: set[str] = set()
+    tops: list[list[HitRecord]] = []
+    for s in searches:
+        passing: list[HitRecord] = []
+        for h in s.hits:
+            if is_denied(h.url):
+                denied.add(url_key(h.url))
+            elif not on_topic(tokens, h.title, h.snippet, h.url):
+                off_topic.add(url_key(h.url))
+            else:
+                passing.append(h)
+        tops.append(passing[:HITS_PER_QUERY])
+    if denied:
+        log.info('item %s: skipped %d search hits on denied hosts', req.item_id, len(denied))
+        ctx.warn(f'skipped {_plural(len(denied), "search hit")} on {_hosts(len(denied))}')
+    if off_topic:
+        log.info('item %s: skipped %d off-topic search hits', req.item_id, len(off_topic))
+        n = len(off_topic)
+        ctx.warn(f'skipped {n} off-topic {"search hit" if n == 1 else "search hits"}')
+
     wanted = [_Target(url, 'deep-read') for url in deep_reads]
-    tops = [s.hits[:HITS_PER_QUERY] for s in searches]
     for rank in range(HITS_PER_QUERY):
         wanted += [_Target(h[rank].url, 'search', h[rank].title) for h in tops if rank < len(h)]
 

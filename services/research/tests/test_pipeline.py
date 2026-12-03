@@ -616,3 +616,141 @@ async def test_pipeline_repo_linked_by_two_mentions_is_gathered_once(monkeypatch
     assert fakes.fetched == []
     assert dossier.pages == []
     assert f'{repo}#readme' in {c.source_url for c in dossier.chunks}
+
+
+# ---------- final fix wave: source filter ----------
+
+TRUSS = 'Truss: a programming language for agent-written software'
+TRUSS_HN = 'https://news.ycombinator.com/item?id=77'
+
+
+def truss_req(linked_url=None, **budget) -> DossierRequest:
+    mention = MentionIn(id='m1', source='hn', url=TRUSS_HN, linked_url=linked_url, title=TRUSS)
+    return DossierRequest(
+        item_id='item-truss',
+        title=TRUSS,
+        kind='discussion',
+        canonical_url=TRUSS_HN,
+        mentions=[mention],
+        budget=Budget(**budget),
+    )
+
+
+def truss_material() -> Material:
+    return Material(TRUSS_HN, TRUSS, 'alice: Truss looks neat.\nbob: contracts everywhere.',
+                    'comments')
+
+
+def named_hit(url: str, title: str, snippet: str = '') -> SearchHit:
+    return SearchHit(title=title, url=url, snippet=snippet)
+
+
+async def test_filter_skips_denied_and_off_topic_hits_but_records_them():
+    llm = FakeLlm(plan={'questions': [], 'queries': ['truss review'], 'deepReadUrls': []})
+    hits = {
+        'truss review': [
+            named_hit('https://www.linkedin.com/posts/bret_truss-1', 'Truss | Bret | LinkedIn'),
+            named_hit('https://medium.com/design-by-contract-in-ada', 'Design by Contract in Ada',
+                      'pre and post conditions'),
+            named_hit('https://blog.example/truss-first-look', 'A first look', 'nothing'),
+            named_hit('https://lwn.example/a', 'Agent languages', 'we tried Truss for a week'),
+            named_hit('https://x.com/someone/status/1', 'Truss is great'),
+            named_hit('https://other.example/a', 'Formal methods overview'),
+        ]
+    }
+    fakes = Fakes(materials={'m1': [truss_material()]}, hits=hits, llm=llm)
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(truss_req(max_searches=1), ctx, fakes.deps())
+
+    assert fakes.fetched == ['https://blog.example/truss-first-look', 'https://lwn.example/a']
+    assert len(dossier.searches[0].hits) == 6
+    assert 'skipped 2 search hits on blocked hosts' in job.warnings
+    assert 'skipped 2 off-topic search hits' in job.warnings
+    assert not any('linkedin' in w or 'medium' in w for w in job.warnings)
+
+
+async def test_filtered_hits_do_not_use_page_slots():
+    llm = FakeLlm(plan={'questions': [], 'queries': ['truss review'], 'deepReadUrls': []})
+    hits = {
+        'truss review': [
+            named_hit('https://off.example/1', 'Unrelated one'),
+            named_hit('https://off.example/2', 'Unrelated two'),
+            named_hit('https://on.example/1', 'Truss notes'),
+            named_hit('https://on.example/2', 'More truss notes'),
+        ]
+    }
+    fakes = Fakes(materials={'m1': [truss_material()]}, hits=hits, llm=llm)
+    ctx, _ = make_ctx()
+
+    await run_pipeline(truss_req(max_searches=1, max_pages=2), ctx, fakes.deps())
+
+    assert fakes.fetched == ['https://on.example/1', 'https://on.example/2']
+
+
+async def test_filter_fails_open_when_item_has_no_tokens():
+    llm = FakeLlm(plan={'questions': [], 'queries': ['q1'], 'deepReadUrls': []})
+    hits = {'q1': [named_hit('https://any.example/a', 'Whatever'),
+                   named_hit('https://www.quora.com/q', 'Bun?')]}
+    fakes = Fakes(materials={'m1': [thread_material()]}, hits=hits, llm=llm)
+    ctx, job = make_ctx()
+
+    await run_pipeline(make_req(max_searches=1), ctx, fakes.deps())
+
+    assert fakes.fetched == ['https://any.example/a']
+    assert not any('off-topic' in w for w in job.warnings)
+
+
+async def test_deep_reads_skip_denied_and_off_topic_but_not_the_items_own_link():
+    own = 'https://blog.example/p/123'
+    body_links = 'see https://www.linkedin.com/posts/a and https://docs.example/guide and ' \
+        'https://truss.dev/docs'
+    mention = MentionIn(id='m1', source='hn', url=TRUSS_HN, linked_url=own, title=TRUSS,
+                        body=body_links)
+    req = truss_req(max_searches=0).model_copy(update={'mentions': [mention]})
+    llm = FakeLlm(plan={'questions': [], 'queries': [], 'deepReadUrls': [
+        own, 'https://www.linkedin.com/posts/a', 'https://docs.example/guide',
+        'https://truss.dev/docs',
+    ]})
+    fakes = Fakes(materials={'m1': [truss_material()]}, llm=llm)
+    ctx, job = make_ctx()
+
+    await run_pipeline(req, ctx, fakes.deps())
+
+    assert fakes.fetched == [own, 'https://truss.dev/docs']
+    assert 'skipped 1 deep-read url on a blocked host' in job.warnings
+    assert 'skipped 1 off-topic deep-read url' in job.warnings
+
+
+async def test_linked_page_on_denied_host_is_not_crawled():
+    seen: list[str | None] = []
+
+    async def gather(m: MentionIn, settings: Settings) -> list[Material]:
+        seen.append(m.linked_url)
+        return [truss_material()]
+
+    fakes = Fakes(llm=FakeLlm(plan={'questions': [], 'queries': [], 'deepReadUrls': []}))
+    ctx, job = make_ctx()
+    req = truss_req('https://www.linkedin.com/pulse/truss-thing', max_searches=0)
+
+    await run_pipeline(req, ctx, fakes.deps(gather=gather))
+
+    assert seen == [None]
+    assert 'skipped 1 linked page on a blocked host' in job.warnings
+
+
+async def test_items_own_linked_page_is_exempt_from_relevance_gate():
+    seen: list[str | None] = []
+
+    async def gather(m: MentionIn, settings: Settings) -> list[Material]:
+        seen.append(m.linked_url)
+        return [truss_material()]
+
+    fakes = Fakes(llm=FakeLlm(plan={'questions': [], 'queries': [], 'deepReadUrls': []}))
+    ctx, job = make_ctx()
+
+    await run_pipeline(truss_req('https://blog.example/p/123', max_searches=0), ctx,
+                       fakes.deps(gather=gather))
+
+    assert seen == ['https://blog.example/p/123']
+    assert not any('skipped' in w for w in job.warnings)

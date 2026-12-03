@@ -5,10 +5,10 @@ from urllib.parse import urlsplit
 
 from research import llm
 from research.adapters.base import Material
-from research.adapters.github import repo_of_url
 from research.config import Settings
 from research.jobs import JobContext
 from research.models import DossierRequest, Plan
+from research.sources import repo_name
 
 log = logging.getLogger('research.plan')
 
@@ -101,17 +101,6 @@ def _urls(raw: object, cap: int) -> list[str]:
 
 def _query_cap(req: DossierRequest) -> int:
     return max(0, min(MAX_QUERIES, req.budget.max_searches))
-
-
-def repo_name(req: DossierRequest) -> str:
-    """The repo name without its owner, for repo items."""
-    found = repo_of_url(req.canonical_url)
-    if found:
-        return found[1]
-    title = _clean(req.title, MAX_TITLE_CHARS)
-    if req.kind == 'repo' and '/' in title:
-        return title.rsplit('/', 1)[1].strip()
-    return ''
 
 
 _SUFFIXES = {
