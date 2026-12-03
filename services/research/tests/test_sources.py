@@ -74,3 +74,16 @@ def test_on_topic_matches_title_snippet_or_url_case_insensitively():
 
 def test_on_topic_fails_open_without_tokens():
     assert on_topic(set(), 'anything', '', '')
+
+
+def test_item_tokens_include_mention_titles():
+    r = DossierRequest(
+        item_id='i',
+        title='Moratorium',
+        kind='article',
+        canonical_url='https://www-cs-faculty.stanford.edu/~knuth/moratorium.html',
+        mentions=[{'id': 'm', 'source': 'hn', 'url': 'https://news.ycombinator.com/item?id=1',
+                   'title': 'Knuth: Moratorium on Error Reports'}],
+    )
+    assert item_tokens(r) == {'moratorium', 'knuth', 'error', 'reports'}
+    assert on_topic(item_tokens(r), 'Donald Knuth pauses book error reports', '', '')

@@ -70,9 +70,13 @@ def repo_name(req: DossierRequest) -> str:
 
 
 def item_tokens(req: DossierRequest) -> set[str]:
+    # an item's own title can be a terse page title ("Moratorium"), so the mention titles
+    # ("Knuth: Moratorium on Error Reports") count too
+    titles = [req.title or '', *(m.title or '' for m in req.mentions)]
     tokens = {
         w
-        for w in _WORD.findall((req.title or '').lower()[:MAX_TITLE_CHARS])
+        for t in titles
+        for w in _WORD.findall(t.lower()[:MAX_TITLE_CHARS])
         if len(w) >= MIN_TOKEN_CHARS and not w.isdigit() and w not in STOPWORDS
     }
     name = repo_name(req).lower()
