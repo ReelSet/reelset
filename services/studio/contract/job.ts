@@ -1,21 +1,6 @@
 import { z } from 'zod'
 
-export const PROMPT_SLOTS = [
-  'system',
-  'guide',
-  'examples',
-  'planTask',
-  'sceneTask',
-  'fixTask',
-  'reviewTask',
-  'imageCaptionTask',
-] as const
-export const OPTIONAL_PROMPT_SLOTS = [
-  'reelContext',
-  'planFeedbackInvalid',
-  'planFeedbackNotJson',
-] as const
-export type PromptSlot = (typeof PROMPT_SLOTS)[number] | (typeof OPTIONAL_PROMPT_SLOTS)[number]
+export { AUTHOR_PROMPT_SLOTS, OPTIONAL_PROMPT_SLOTS, PROMPT_SLOTS, type PromptSlot } from './slots'
 
 export const SOURCES = ['hn', 'github', 'news', 'reddit', 'youtube', 'papers'] as const
 
@@ -58,9 +43,9 @@ export const craftProfileSchema = z.strictObject({
     fixTask: promptPinSchema,
     reviewTask: promptPinSchema,
     imageCaptionTask: promptPinSchema,
-    reelContext: promptPinSchema.optional(),
-    planFeedbackInvalid: promptPinSchema.optional(),
-    planFeedbackNotJson: promptPinSchema.optional(),
+    reelContext: promptPinSchema,
+    planFeedbackInvalid: promptPinSchema,
+    planFeedbackNotJson: promptPinSchema,
   }),
   stages: z.strictObject({
     screenshot: z.boolean(),
@@ -84,7 +69,11 @@ export const craftProfileSchema = z.strictObject({
     requireHonestyLint: z.boolean(),
   }),
   encode: z.strictObject({
-    maxBytes: z.number().int().min(1_000_000).max(64 * 1024 * 1024),
+    maxBytes: z
+      .number()
+      .int()
+      .min(1_000_000)
+      .max(64 * 1024 * 1024),
     crf: z.number().int().min(15).max(35),
   }),
   budget: z.strictObject({ perReelUsd: z.number().positive().max(10) }),
@@ -170,12 +159,145 @@ export const studioCraftJobSchema = z.strictObject({
     planFeedbackNotJson: resolvedPromptSchema.optional(),
   }),
   promptSet: z.string().regex(/^[0-9a-f]{64}$/),
+  profileRef: promptPinSchema,
+  scriptPrompts: z.record(z.string().min(1).max(80), resolvedPromptSchema),
 })
 export type StudioCraftJob = z.infer<typeof studioCraftJobSchema>
 
 /** Every model a role names must be resolved in the payload. */
 export function assertJobComplete(job: StudioCraftJob): void {
   for (const [role, cfg] of Object.entries(job.profile.roles)) {
-    if (cfg && !job.models[cfg.model]) throw new Error(`job is missing model ${cfg.model} (${role})`)
+    if (cfg && !job.models[cfg.model])
+      throw new Error(`job is missing model ${cfg.model} (${role})`)
   }
+}
+
+const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/)
+const countSchema = z.number().int().min(0)
+
+/** One aggregate per (role, model, peak) from the meter's call records; calls says how many. */
+export const reportLlmSchema = z.strictObject({
+  role: z.string().min(1).max(40),
+  model: z.string().min(1).max(64),
+  calls: countSchema,
+  inputTokens: countSchema,
+  outputTokens: countSchema,
+  cacheReadTokens: countSchema,
+  cacheWriteTokens: countSchema,
+  costUsd: z.number().min(0),
+  peak: z.boolean(),
+})
+
+/** Names, versions, hashes and numbers only: no prompt or script text may appear here. */
+export const reportSchema = z.strictObject({
+  jobId: z.string().min(1).max(128),
+  itemId: z.string().min(1).max(128),
+  pipeline: z.literal('studio-craft'),
+  profile: promptPinSchema,
+  promptSet: sha256Schema,
+  kitVersion: z.number().int().positive(),
+  prompts: z.array(
+    z.strictObject({
+      slot: z.string().min(1).max(40),
+      name: z.string().min(1).max(80),
+      version: z.number().int().positive(),
+      sha256: sha256Schema,
+    }),
+  ),
+  stages: z.array(
+    z.strictObject({ name: z.string().min(1).max(40), ms: countSchema, ok: z.boolean() }),
+  ),
+  llm: z.array(reportLlmSchema),
+  totalUsd: z.number().min(0),
+  fallbacks: z.array(
+    z.strictObject({ sceneId: z.string().min(1).max(80), reason: z.string().max(300) }),
+  ),
+  gateReasons: z.array(z.string().max(300)),
+  warnings: z.array(z.string().max(300)),
+  pexelsCredits: z.array(
+    z.strictObject({ creator: z.string().max(200), creatorUrl: z.url(), pageUrl: z.url() }),
+  ),
+  video: z
+    .strictObject({
+      bytes: z.number().int().positive(),
+      durationSec: z.number().positive(),
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+      crf: z.number().int().min(0).max(63),
+    })
+    .optional(),
+  poster: z.strictObject({ bytes: z.number().int().positive() }).optional(),
+})
+export type Report = z.infer<typeof reportSchema>
+export type ReportLlm = z.infer<typeof reportLlmSchema>
+
+export const JOB_STATES = ['running', 'done', 'gated', 'failed', 'absent'] as const
+
+export const jobStateSchema = z.strictObject({
+  state: z.enum(JOB_STATES),
+  reasons: z.array(z.string().max(300)).optional(),
+  report: reportSchema.optional(),
+})
+export type JobState = z.infer<typeof jobStateSchema>
+
+export const healthSchema = z.strictObject({
+  ok: z.boolean(),
+  freeMemMb: countSchema,
+  memTotalMb: countSchema,
+  memUsedMb: countSchema,
+  swapUsedMb: countSchema,
+  load1: z.number().min(0),
+  running: z.string().min(1).max(128).nullable(),
+  version: z.string().min(1).max(64),
+})
+export type Health = z.infer<typeof healthSchema>
+
+export const BOX_ERRORS = {
+  busy: { status: 429, body: { error: 'busy' } },
+  inProgress: { status: 409, body: { error: 'in_progress' } },
+  unauthorized: { status: 401, body: { error: 'unauthorized' } },
+} as const
+
+export const boxErrorSchema = z.strictObject({
+  error: z.enum(['busy', 'in_progress', 'unauthorized']),
+})
+export type BoxError = z.infer<typeof boxErrorSchema>
+
+/** Meter totals do not know the model or the peak window; the box keeps call records. */
+export type ReportCall = {
+  role: string
+  model: string
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  usd: number
+  peak: boolean
+}
+
+/** Aggregates call records into report rows without losing model or peak. */
+export function llmRowsFromCalls(calls: readonly ReportCall[]): ReportLlm[] {
+  const rows = new Map<string, ReportLlm>()
+  for (const c of calls) {
+    const key = `${c.role}\u0000${c.model}\u0000${c.peak}`
+    const row = rows.get(key) ?? {
+      role: c.role,
+      model: c.model,
+      calls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0,
+      peak: c.peak,
+    }
+    row.calls += 1
+    row.inputTokens += c.input
+    row.outputTokens += c.output
+    row.cacheReadTokens += c.cacheRead
+    row.cacheWriteTokens += c.cacheWrite
+    row.costUsd += c.usd
+    rows.set(key, row)
+  }
+  return [...rows.values()]
 }

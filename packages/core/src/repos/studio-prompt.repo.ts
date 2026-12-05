@@ -3,6 +3,7 @@ import type { Database } from '../db/client'
 import {
   STUDIO_PROMPT_KINDS,
   STUDIO_PROMPT_NAME_RE,
+  type ResolvedPrompt,
   type StudioPromptKind,
 } from '../domain/craft-profile'
 import { sha256Hex } from '../domain/hash'
@@ -148,4 +149,42 @@ export async function getStudioPrompt(
     note: row.note,
     createdAt: row.created_at as Date,
   }
+}
+
+export const SCRIPT_PROMPT_PREFIX = 'studio.'
+
+/** Names the row whose stored text no longer matches its hash; never the text itself. */
+export class ScriptPromptCorruptError extends Error {
+  constructor(readonly label: string) {
+    super(`script prompt ${label} does not match its sha256`)
+    this.name = 'ScriptPromptCorruptError'
+  }
+}
+
+/**
+ * The script pipeline's rows: the latest version of every `studio.*` prompt, by name. Unlike the
+ * craft slots they are not pinned by a profile, so a new version takes effect for the next job.
+ */
+export async function resolveScriptPrompts(db: Database): Promise<Record<string, ResolvedPrompt>> {
+  const rows = await db
+    .selectFrom('studio_prompt')
+    .select(['name', 'version', 'content', 'sha256'])
+    .distinctOn('name')
+    .where('name', 'like', `${SCRIPT_PROMPT_PREFIX}%`)
+    .orderBy('name')
+    .orderBy('version', 'desc')
+    .execute()
+  const out: Record<string, ResolvedPrompt> = {}
+  for (const row of rows) {
+    if ((await sha256Hex(row.content)) !== row.sha256) {
+      throw new ScriptPromptCorruptError(`${row.name}@${row.version}`)
+    }
+    out[row.name] = {
+      name: row.name,
+      version: row.version,
+      sha256: row.sha256,
+      content: row.content,
+    }
+  }
+  return out
 }

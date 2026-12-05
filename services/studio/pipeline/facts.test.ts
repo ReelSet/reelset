@@ -10,6 +10,7 @@ import {
   capFacts,
   counterweightCandidate,
   counterweightKeywords,
+  FactsGateError,
   gateProblem,
   isAuthority,
   newsDocuments,
@@ -213,6 +214,28 @@ describe('runFacts gates', () => {
   it('finds the counterweight sentence itself when the model did not extract it', async () => {
     const { out } = await runOk([ans(GOOD.filter((c) => c.quote !== N2))])
     expect(out.ledger.facts.some((f) => f.quote === N2)).toBe(true)
+  })
+
+  it('throws a FactsGateError that names the rule', async () => {
+    const thin = await runFacts(fakeDeps([ans(GOOD.slice(0, 2))]).deps, input(), opts).catch(
+      (e: unknown) => e,
+    )
+    expect(thin).toBeInstanceOf(FactsGateError)
+    expect((thin as FactsGateError).rule).toBe('thin_ledger')
+    const noConcept = await runFacts(
+      fakeDeps([ans(GOOD.filter((c) => c.quote === N2 || c.quote === N1))]).deps,
+      input(),
+      { ...opts, minFacts: 1 },
+    ).catch((e: unknown) => e)
+    expect((noConcept as FactsGateError).rule).toBe('no_concept_fact')
+    const cw = await runFacts(
+      fakeDeps([ans(GOOD.filter((c) => c.quote !== C1))]).deps,
+      input({
+        plan: plan({ counterweight: 'Public-key encryption lets anyone lock a message with a key.' }),
+      }),
+      opts,
+    ).catch((e: unknown) => e)
+    expect((cw as FactsGateError).rule).toBe('counterweight_not_verified')
   })
 
   it('does not accept a concept fact as the counterweight', async () => {

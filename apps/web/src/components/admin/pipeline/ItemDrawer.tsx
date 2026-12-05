@@ -18,6 +18,7 @@ import { ErrorLine } from './ErrorLine'
 import { Gantt } from './Gantt'
 import { ItemDrawerSkeleton } from './ItemDrawerSkeleton'
 import { QuickRetry } from './QuickRetry'
+import { PipelineDetails, RenderWithVersion } from './RenderVersion'
 import { Stepper } from './Stepper'
 
 type Props = {
@@ -149,6 +150,7 @@ function Render({ data }: { data: ItemDrawerData }) {
   return (
     <dl className="space-y-1.5">
       <KV k="Status" v={latest.status} />
+      <PipelineDetails view={latest.pipeline} />
       <KV k="Template" v={latest.templateVersion ? `v${latest.templateVersion}` : '-'} />
       <KV k="Narration" v={data.narrationProvider ?? '-'} />
       <KV k="Render time" v={fmtMs(latest.renderMs)} />
@@ -216,6 +218,12 @@ function Body({ data, returnTo }: { data: ItemDrawerData; returnTo: string }) {
       </Block>
       <Block title="Render">
         <Render data={data} />
+        <RenderWithVersion
+          itemId={item.id}
+          status={item.status}
+          options={data.renderVersions}
+          returnTo={returnTo}
+        />
       </Block>
       <Block title={`Cost · ${fmtUsd(data.totalUsd)}`}>
         <Cost data={data} />

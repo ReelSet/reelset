@@ -92,27 +92,32 @@ describe('craftProfileSchema', () => {
   })
 })
 
-describe('optional prompt slots', () => {
-  it('lists the slots that existing profiles do not have to pin', () => {
-    expect([...CRAFT_OPTIONAL_PROMPT_SLOTS].sort()).toEqual([
-      'planFeedbackInvalid',
-      'planFeedbackNotJson',
-      'reelContext',
-    ])
+describe('author prompt slots', () => {
+  const AUTHOR_SLOTS = ['planFeedbackInvalid', 'planFeedbackNotJson', 'reelContext']
+
+  it('lists the three slots the author stage reads beyond the base eight', () => {
+    expect([...CRAFT_OPTIONAL_PROMPT_SLOTS].sort()).toEqual(AUTHOR_SLOTS)
     for (const slot of CRAFT_OPTIONAL_PROMPT_SLOTS) {
       expect(CRAFT_PROMPT_SLOTS as readonly string[]).not.toContain(slot)
       expect(CRAFT_SLOT_KINDS[slot]).toBe('task')
     }
   })
 
-  it('keeps a profile without them valid and accepts them when pinned', () => {
-    expect(craftProfileSchema.safeParse(craftProfileFixture()).success).toBe(true)
+  it('pins them in the fixture and accepts any pinned version', () => {
+    const cfg = craftProfileFixture()
+    expect(cfg.prompts.reelContext).toBe('craft.reelContext@1')
+    expect(cfg.prompts.planFeedbackInvalid).toBe('craft.planFeedback.invalid@1')
+    expect(cfg.prompts.planFeedbackNotJson).toBe('craft.planFeedback.notJson@1')
+    cfg.prompts.reelContext = 'craft.reelContext@2'
+    expect(craftProfileSchema.safeParse(cfg).success).toBe(true)
+  })
+
+  it.each(AUTHOR_SLOTS)('rejects a profile that does not pin %s', (slot) => {
     const cfg = craftProfileFixture() as unknown as { prompts: Record<string, string> }
-    cfg.prompts['reelContext'] = 'craft.reelContext@2'
-    cfg.prompts['planFeedbackInvalid'] = 'craft.planFeedback.invalid@1'
-    cfg.prompts['planFeedbackNotJson'] = 'craft.planFeedback.notJson@1'
+    delete cfg.prompts[slot]
     const parsed = craftProfileSchema.safeParse(cfg)
-    expect(parsed.success).toBe(true)
+    expect(parsed.success).toBe(false)
+    if (!parsed.success) expect(parsed.error.issues[0]?.path).toEqual(['prompts', slot])
   })
 
   it('still pins them as name@version', () => {

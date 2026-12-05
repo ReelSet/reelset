@@ -461,11 +461,11 @@ describe('processRenderJob', () => {
     expect(path(container).at(-1)).toBe('DELETE /render/JOB')
   })
 
-  it('treats a video larger than 40 MB as a permanent failure', async () => {
+  it('treats a video larger than 64 MB as a permanent failure', async () => {
     const container = new FakeContainer({
       renderBody: {
         jobId: 'x',
-        bytes: 41 * 1024 * 1024,
+        bytes: 65 * 1024 * 1024,
         posterBytes: 50,
         durationMs: 30_000,
         ttsDurationMs: 1,
@@ -477,6 +477,76 @@ describe('processRenderJob', () => {
     const { deps, rec } = setup({ container })
     expect(await processRenderJob(deps, body, 1)).toEqual({ action: 'ack' })
     expect(rec.transitions[0]).toMatchObject({ to: 'failed', error: 'too_large' })
+  })
+
+  it('accepts a 60 MB video and streams it to R2 in chunks', async () => {
+    const container = new FakeContainer({
+      videoBytes: 60 * 1024 * 1024,
+      renderBody: {
+        jobId: 'x',
+        bytes: 60 * 1024 * 1024,
+        posterBytes: 50,
+        durationMs: 30_000,
+        ttsDurationMs: 1,
+        ttsChars: 1,
+        renderMs: 1,
+        templateVersion: TEMPLATE_VERSION,
+      },
+    })
+    const { deps, media, rec } = setup({ container })
+    expect(await processRenderJob(deps, body, 1)).toEqual({ action: 'ack' })
+    expect(media.puts[0]).toMatchObject({ bytes: 60 * 1024 * 1024, streamed: true })
+    expect(rec.transitions.at(-1)).toMatchObject({ to: 'rendered' })
+  })
+
+  it('stops a download that outgrows the cap even when the box reported less', async () => {
+    const container = new FakeContainer({
+      videoBytes: 65 * 1024 * 1024,
+      renderBody: {
+        jobId: 'x',
+        bytes: 1000,
+        posterBytes: 50,
+        durationMs: 30_000,
+        ttsDurationMs: 1,
+        ttsChars: 1,
+        renderMs: 1,
+        templateVersion: TEMPLATE_VERSION,
+      },
+    })
+    const { deps, media, rec } = setup({ container })
+    expect(await processRenderJob(deps, body, 1)).toEqual({ action: 'ack' })
+    expect(media.puts).toEqual([])
+    expect(rec.transitions[0]).toMatchObject({ to: 'failed', error: 'too_large' })
+  })
+
+  it('sends the box byte-identical requests and the same render key as before versions existed', async () => {
+    const GOLDEN_BODY =
+      '{"jobId":"r882f2b6a0b62a3976ca7337d9e071244a498a1b2","script":{"version":1,"hook":"Hook line.","beats":[{"text":"Beat one.","visual":{"type":"title","title":"One"}},{"text":"Beat two.","visual":{"type":"image","url":"https://i.ytimg.com/vi/x/hq.jpg"}}],"outro":"Outro line.","claims":[]},"title":"Some repo","sourceLabel":"GitHub","imageUrls":["https://i.ytimg.com/vi/x/hq.jpg"],"voice":"en-US-AriaNeural","ttsEngine":"edge","source":"github","canonicalUrl":"https://github.com/acme/widget","sourceImageUrls":["https://opengraph.githubassets.com/1/acme/widget"],"images":[],"facts":{"repo":{"owner":"acme","name":"widget","stars":1200}},"sources":["github.com/acme/widget"]}'
+    const GOLDEN_KEY = '882f2b6a0b62a3976ca7337d9e071244a498a1b249ad088c2138f672eb0f7a9f'
+    const store = new FakeStore(
+      makeItem({ images: [], facts: { repo: { owner: 'acme', name: 'widget', stars: 1200 } } }),
+    )
+    const { deps, container } = setup({ store })
+    await processRenderJob(deps, body, 1)
+    expect(container.rawBodies).toEqual([GOLDEN_BODY])
+    expect(await keyFor()).toBe(GOLDEN_KEY)
+    expect([...store.renders.keys()]).toEqual([GOLDEN_KEY])
+    expect(store.ensured).toEqual([{ key: GOLDEN_KEY, pipeline: undefined }])
+  })
+
+  it('keeps the queue-jump flag and a stated version when a busy box defers the job', async () => {
+    const busy = new FakeContainer({ renderStatus: 429, renderBody: { error: 'busy' } })
+    const { deps } = setup({ container: busy })
+    const result = await processRenderJob(
+      deps,
+      { ...body, priority: true, pipeline: 'classic', deferrals: 2 },
+      1,
+    )
+    expect(result).toEqual({
+      action: 'defer',
+      delaySeconds: PRIORITY_BUSY_RETRY_DELAY_SECONDS,
+      message: { itemId: ITEM_ID, deferrals: 3, priority: true, pipeline: 'classic' },
+    })
   })
 
   it('rejects a download whose size disagrees with the metadata', async () => {

@@ -97,10 +97,12 @@ export {
   type LlmModelRow,
 } from './repos/llm-model.repo'
 export {
+  SCRIPT_PROMPT_PREFIX,
   STUDIO_PROMPT_MAX_CHARS,
   addStudioPrompt,
   getStudioPrompt,
   listStudioPrompts,
+  resolveScriptPrompts,
   type AddStudioPromptInput,
   type AddStudioPromptResult,
   type StudioPromptMeta,

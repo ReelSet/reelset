@@ -330,7 +330,7 @@ export type ImagesCtx = MediaCtx & {
     content: Anthropic.Messages.ContentBlockParam[],
   ) => Promise<Pick<LlmResult, 'text'>>
   prompt: (slot: PromptSlot, vars: Record<string, string>) => string
-  /** The box research crawler: page bytes as an image, or null. */
+  /** The box research crawler: page bytes as an image, or null. Without one the stage skips the screenshot quietly. */
   screenshot?: (url: string) => Promise<Buffer | null>
 }
 
@@ -605,7 +605,7 @@ export async function runImages(ctx: ImagesCtx, input: ImagesInput): Promise<Ima
 
   if (input.config.screenshot) {
     if (kept.length >= limit) screenshotState = 'skipped'
-    else if (!ctx.screenshot) screenshotState = 'unavailable'
+    else if (!ctx.screenshot) screenshotState = 'off'
     else {
       const index = nextIndex++
       let bytes: Buffer | null = null

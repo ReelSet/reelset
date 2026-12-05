@@ -10,15 +10,15 @@ export type Exec = (
   file: string,
   args: string[],
   opts?: { timeoutMs?: number },
-) => Promise<{ stdout: string }>
+) => Promise<{ stdout: string; stderr?: string }>
 
 export const defaultExec: Exec = async (file, args, opts) => {
-  const { stdout } = await execFileP(file, args, {
+  const { stdout, stderr } = await execFileP(file, args, {
     timeout: opts?.timeoutMs,
     maxBuffer: 8 * 1024 * 1024,
     killSignal: 'SIGKILL',
   })
-  return { stdout }
+  return { stdout, stderr }
 }
 
 export class EncodeError extends CodedError {
@@ -31,7 +31,74 @@ const MAX_CRF = 51
 const STRIP_COLS = 6
 const STRIP_TILE_WIDTH = 270
 
-export function buildEncodeArgs(a: { input: string; out: string; crf: number }) {
+const LOUDNORM_TARGET = 'loudnorm=I=-14:TP=-1.5:LRA=11'
+
+export type Loudness = {
+  input_i: number
+  input_tp: number
+  input_lra: number
+  input_thresh: number
+  target_offset: number
+}
+
+export function buildLoudnormMeasureArgs(a: { input: string }) {
+  return [
+    '-hide_banner',
+    '-nostats',
+    '-nostdin',
+    '-i',
+    a.input,
+    '-map',
+    '0:a:0',
+    '-vn',
+    '-af',
+    `${LOUDNORM_TARGET}:print_format=json`,
+    '-f',
+    'null',
+    '-',
+  ]
+}
+
+/** The json block loudnorm prints on stderr; null when the audio is silent and has no loudness. */
+export function parseLoudnorm(stderr: string): Loudness | null {
+  const start = stderr.lastIndexOf('{')
+  const end = stderr.lastIndexOf('}')
+  if (start < 0 || end < start) {
+    throw new EncodeError('ffmpeg_failed', 'loudnorm measurement missing', 500)
+  }
+  let data: Record<string, string>
+  try {
+    data = JSON.parse(stderr.slice(start, end + 1)) as Record<string, string>
+  } catch {
+    throw new EncodeError('ffmpeg_failed', 'loudnorm measurement unreadable', 500)
+  }
+  const keys = ['input_i', 'input_tp', 'input_lra', 'input_thresh', 'target_offset'] as const
+  const values = keys.map((k) => Number(data[k]))
+  if (values.some((v) => !Number.isFinite(v))) return null
+  const [input_i, input_tp, input_lra, input_thresh, target_offset] = values as [
+    number,
+    number,
+    number,
+    number,
+    number,
+  ]
+  return { input_i, input_tp, input_lra, input_thresh, target_offset }
+}
+
+function loudnormApply(m: Loudness) {
+  return (
+    `${LOUDNORM_TARGET}:measured_I=${m.input_i}:measured_TP=${m.input_tp}:` +
+    `measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:` +
+    'linear=true'
+  )
+}
+
+export function buildEncodeArgs(a: {
+  input: string
+  out: string
+  crf: number
+  loudness?: Loudness | null
+}) {
   return [
     '-v',
     'error',
@@ -51,6 +118,7 @@ export function buildEncodeArgs(a: { input: string; out: string; crf: number }) 
     String(a.crf),
     '-pix_fmt',
     'yuv420p',
+    ...(a.loudness ? ['-af', loudnormApply(a.loudness)] : []),
     '-c:a',
     'aac',
     '-b:a',
@@ -194,6 +262,7 @@ export type EncodeResult = {
   bytes: number
   crf: number
   reencoded: boolean
+  inputLufs: number | null
   durationSec: number
   width: number
   height: number
@@ -201,11 +270,26 @@ export type EncodeResult = {
   strip: string
 }
 
+async function measureLoudness(
+  exec: Exec,
+  input: string,
+  timeoutMs: number | undefined,
+): Promise<Loudness | null> {
+  try {
+    const { stderr } = await exec('ffmpeg', buildLoudnormMeasureArgs({ input }), { timeoutMs })
+    return parseLoudnorm(stderr ?? '')
+  } catch (e) {
+    if (e instanceof EncodeError) throw e
+    throw new EncodeError('ffmpeg_failed', `loudness measurement failed: ${tail(e)}`, 500)
+  }
+}
+
 const partName = (out: string) =>
   /\.mp4$/i.test(out) ? out.replace(/\.mp4$/i, '.part.mp4') : `${out}.part.mp4`
 
 /**
- * Single-pass x264 CRF. `maxBytes` is a ceiling, not a target: over it, the original is re-encoded
+ * Single-pass x264 CRF with two-pass loudnorm (-14 LUFS, -1.5 dBTP): the audio is measured once
+ * and the same values are applied to every encode. `maxBytes` is a ceiling, not a target: over it, the original is re-encoded
  * once at crf+2, and a second miss fails with `too_large`. The final file only appears on success.
  */
 export async function encodeReel(
@@ -218,13 +302,27 @@ export async function encodeReel(
   if (!src.video || !(src.durationSec > 0)) {
     throw new EncodeError('bad_input', 'input has no video stream or no duration', 400)
   }
+  const loudness = src.audio ? await measureLoudness(exec, req.input, req.timeoutMs) : null
+  if (src.audio) {
+    log?.info('loudness measured', {
+      ...ids,
+      stage: 'encode',
+      inputLufs: loudness?.input_i ?? null,
+      normalised: loudness !== null,
+    })
+  }
   const part = partName(req.out)
   try {
     let crf = req.crf
     let reencoded = false
     let bytes = 0
     for (;;) {
-      await ff(exec, buildEncodeArgs({ input: req.input, out: part, crf }), req.timeoutMs, 'encode')
+      await ff(
+        exec,
+        buildEncodeArgs({ input: req.input, out: part, crf, loudness }),
+        req.timeoutMs,
+        'encode',
+      )
       bytes = (await stat(part)).size
       log?.info('encoded', { ...ids, stage: 'encode', crf, bytes, maxBytes: req.maxBytes })
       if (bytes <= req.maxBytes) break
@@ -272,6 +370,7 @@ export async function encodeReel(
       bytes,
       crf,
       reencoded,
+      inputLufs: loudness?.input_i ?? null,
       durationSec: src.durationSec,
       width: src.video.width,
       height: src.video.height,

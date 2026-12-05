@@ -1,0 +1,36 @@
+[Unit]
+Description=Studio box API (127.0.0.1:3200): craft reel jobs, one at a time
+After=network.target craft-render.service
+Wants=craft-render.service
+
+[Service]
+Type=simple
+User=studio
+Group=studio
+WorkingDirectory=/opt/studio/app
+EnvironmentFile=-/opt/studio/paths.env
+EnvironmentFile=/etc/reelset/studio.env
+Environment=NODE_ENV=production
+Environment=HOME=/srv/studio
+Environment=npm_config_update_notifier=false
+Environment=STUDIO_API_HOST=127.0.0.1
+Environment=STUDIO_API_PORT=3200
+Environment=STUDIO_JOBS_ROOT=/srv/studio/jobs
+Environment=RENDER_URL=http://127.0.0.1:3123
+Environment=RESEARCH_URL=http://127.0.0.1:8088
+ExecStart=/usr/bin/env npm run start:api
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=20
+
+# The API itself is small; the heavy steps it starts (tsc of the scenes, edge-tts) run one at a time
+# and the render server has its own unit and limits.
+MemoryHigh=900M
+MemoryMax=1100M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

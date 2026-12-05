@@ -287,6 +287,8 @@ export async function itemDetail(db: Database, itemId: string) {
         'video_key',
         'poster_key',
         'template_version',
+        'pipeline',
+        'pipeline_meta',
         'credits',
         'error',
         'created_at',

@@ -191,6 +191,20 @@ describe('runImages: screenshot', () => {
     expect(out.screenshot).toBe('taken')
   })
 
+  it('skips the screenshot silently when no crawler is wired in', async () => {
+    const levels: number[] = []
+    const logger = pino(
+      { level: 'debug' },
+      { write: (l: string) => void levels.push(JSON.parse(l).level) },
+    )
+    const { ctx } = setup({ [u('a')]: body(spec()) }, { logger })
+    const out = await runImages(ctx, input([u('a')], { config: config({ screenshot: true }) }))
+    expect(out.screenshot).toBe('off')
+    expect(out.skipped).toEqual([])
+    expect(out.images.map((i) => i.kind)).toEqual(['figure'])
+    expect(levels.filter((l) => l >= 40)).toEqual([])
+  })
+
   it('does not call the crawler when screenshots are off', async () => {
     const screenshot = shot(spec())
     const { ctx } = setup({ [u('a')]: body(spec()) }, { screenshot })

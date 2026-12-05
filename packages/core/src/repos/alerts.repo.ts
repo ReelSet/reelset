@@ -13,6 +13,8 @@ export const ALERT_KEYS = [
   'llm_quota_exhausted',
   'instagram_token_refresh_failed',
   'instagram_token_expiring',
+  'studio_failure_rate_high',
+  'studio_fallback_rate_high',
 ] as const
 export type AlertKey = (typeof ALERT_KEYS)[number]
 

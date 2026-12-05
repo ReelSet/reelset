@@ -4,11 +4,13 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   buildEncodeArgs,
+  buildLoudnormMeasureArgs,
   buildPosterArgs,
   buildStripArgs,
   EncodeError,
   encodeReel,
   type Exec,
+  parseLoudnorm,
 } from './encode.js'
 
 let dir: string
@@ -33,10 +35,37 @@ const probeJson = (over: Record<string, unknown> = {}) =>
   })
 
 /** Fake ffmpeg: writes the last argument, sized by the crf it sees. */
-function fakeExec(opts: { sizes: Record<number, number>; probe?: (path: string) => string }) {
+const loudnormJson = (over: Record<string, string> = {}) =>
+  JSON.stringify({
+    input_i: '-21.52',
+    input_tp: '-4.10',
+    input_lra: '5.20',
+    input_thresh: '-31.90',
+    output_i: '-14.60',
+    output_tp: '-1.50',
+    output_lra: '4.00',
+    output_thresh: '-24.80',
+    normalization_type: 'dynamic',
+    target_offset: '0.60',
+    ...over,
+  })
+
+const isMeasure = (args: string[]) => args.some((a) => a.includes('print_format=json'))
+
+function fakeExec(opts: {
+  sizes: Record<number, number>
+  probe?: (path: string) => string
+  measure?: string
+}) {
   const calls: Call[] = []
   const exec: Exec = async (file, args) => {
     calls.push({ file, args })
+    if (file === 'ffmpeg' && isMeasure(args)) {
+      return {
+        stdout: '',
+        stderr: `[Parsed_loudnorm_0 @ 0x1]\n${opts.measure ?? loudnormJson()}\n`,
+      }
+    }
     if (file === 'ffprobe') {
       const path = args[args.length - 1]!
       return { stdout: opts.probe ? opts.probe(path) : probeJson() }
@@ -49,6 +78,9 @@ function fakeExec(opts: { sizes: Record<number, number>; probe?: (path: string) 
   }
   return { exec, calls }
 }
+
+const encodeCalls = (calls: Call[]) =>
+  calls.filter((c) => c.file === 'ffmpeg' && c.args.includes('-crf'))
 
 const req = (over: Record<string, unknown> = {}) => ({
   input: join(dir, 'reel.mp4'),
@@ -93,6 +125,56 @@ describe('buildEncodeArgs', () => {
   })
 })
 
+describe('loudness', () => {
+  const measured = {
+    input_i: -21.52,
+    input_tp: -4.1,
+    input_lra: 5.2,
+    input_thresh: -31.9,
+    target_offset: 0.6,
+  }
+
+  it('measures with the -14 / -1.5 / 11 target and prints json, reading only the first audio', () => {
+    const a = buildLoudnormMeasureArgs({ input: 'in.mp4' })
+    expect(flag(a, '-i')).toBe('in.mp4')
+    expect(flag(a, '-af')).toBe('loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json')
+    expect(flag(a, '-map')).toBe('0:a:0')
+    expect(a).toContain('-vn')
+    expect(a.slice(-3)).toEqual(['-f', 'null', '-'])
+  })
+
+  it('applies the measured values as a linear second pass and keeps AAC 128k 48 kHz stereo', () => {
+    const a = buildEncodeArgs({ input: 'in.mp4', out: 'o.mp4', crf: 24, loudness: measured })
+    const af = flag(a, '-af')!
+    expect(af).toContain('loudnorm=I=-14:TP=-1.5:LRA=11')
+    expect(af).toContain('measured_I=-21.52')
+    expect(af).toContain('measured_TP=-4.1')
+    expect(af).toContain('measured_LRA=5.2')
+    expect(af).toContain('measured_thresh=-31.9')
+    expect(af).toContain('offset=0.6')
+    expect(af).toContain('linear=true')
+    expect(flag(a, '-c:a')).toBe('aac')
+    expect(flag(a, '-b:a')).toBe('128k')
+    expect(flag(a, '-ar')).toBe('48000')
+    expect(flag(a, '-ac')).toBe('2')
+    expect(flag(a, '-crf')).toBe('24')
+  })
+
+  it('adds no audio filter when there is nothing to apply', () => {
+    expect(buildEncodeArgs({ input: 'in.mp4', out: 'o.mp4', crf: 24 })).not.toContain('-af')
+  })
+
+  it('parses the json block out of ffmpeg stderr noise', () => {
+    const stderr = `ffmpeg version x\n[Parsed_loudnorm_0 @ 0x1]\n${loudnormJson()}\n`
+    expect(parseLoudnorm(stderr)).toEqual(measured)
+  })
+
+  it('returns null for silent audio and throws when the block is missing', () => {
+    expect(parseLoudnorm(loudnormJson({ input_i: '-inf', input_thresh: '-inf' }))).toBeNull()
+    expect(() => parseLoudnorm('nothing here')).toThrow(EncodeError)
+  })
+})
+
 describe('buildPosterArgs and buildStripArgs', () => {
   it('seeks before the input and writes exactly one jpeg frame', () => {
     const a = buildPosterArgs({ input: 'f.mp4', out: 'p.jpg', atSec: 1.5 })
@@ -122,6 +204,54 @@ describe('encodeReel', () => {
     expect(r).toMatchObject({ bytes: 900, crf: 24, reencoded: false, durationSec: 97.3 })
     expect(statSync(join(dir, 'final.mp4')).size).toBe(900)
     expect(existsSync(join(dir, 'final.part.mp4'))).toBe(false)
+  })
+
+  it('measures the input once and applies the same values to every encode', async () => {
+    const { exec, calls } = fakeExec({ sizes: { 24: 1200, 26: 800 } })
+    const r = await encodeReel({ exec }, req())
+    const measures = calls.filter((c) => c.file === 'ffmpeg' && isMeasure(c.args))
+    expect(measures).toHaveLength(1)
+    expect(flag(measures[0]!.args, '-i')).toBe(req().input)
+    expect(calls.indexOf(measures[0]!)).toBeLessThan(calls.indexOf(encodeCalls(calls)[0]!))
+    const afs = encodeCalls(calls).map((c) => flag(c.args, '-af'))
+    expect(afs).toHaveLength(2)
+    expect(afs[0]).toContain('measured_I=-21.52')
+    expect(afs[1]).toBe(afs[0])
+    expect(r.inputLufs).toBe(-21.52)
+  })
+
+  it('skips measuring and filtering when the input has no audio', async () => {
+    const noAudio = probeJson({
+      streams: [
+        { codec_type: 'video', codec_name: 'h264', pix_fmt: 'yuv420p', width: 1080, height: 1920 },
+      ],
+    })
+    const { exec, calls } = fakeExec({ sizes: { 24: 900 }, probe: () => noAudio })
+    const r = await encodeReel({ exec }, req())
+    expect(calls.some((c) => isMeasure(c.args))).toBe(false)
+    expect(encodeCalls(calls)[0]!.args).not.toContain('-af')
+    expect(r.inputLufs).toBeNull()
+  })
+
+  it('encodes silent audio without a filter instead of failing', async () => {
+    const { exec, calls } = fakeExec({
+      sizes: { 24: 900 },
+      measure: loudnormJson({ input_i: '-inf', input_thresh: '-inf' }),
+    })
+    const r = await encodeReel({ exec }, req())
+    expect(encodeCalls(calls)[0]!.args).not.toContain('-af')
+    expect(r.inputLufs).toBeNull()
+  })
+
+  it('fails with ffmpeg_failed when the measurement itself fails', async () => {
+    const exec: Exec = async (file, args) => {
+      if (file === 'ffprobe') return { stdout: probeJson() }
+      if (isMeasure(args)) throw Object.assign(new Error('boom'), { stderr: 'no such filter' })
+      return { stdout: '' }
+    }
+    const err = await encodeReel({ exec }, req()).catch((e) => e)
+    expect(err).toBeInstanceOf(EncodeError)
+    expect(err.code).toBe('ffmpeg_failed')
   })
 
   it('accepts a file exactly at the ceiling', async () => {

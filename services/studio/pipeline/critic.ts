@@ -8,6 +8,7 @@ import {
   DEFAULT_STORY_STYLE,
   HYPE_WORDS,
   STUDIO_LIMITS,
+  claimCoveredByQuote,
   hypeWordsInText,
   storyStyleOf,
   type FactLedger,
@@ -514,6 +515,26 @@ function wordsOutside(script: StudioScript, limits: Limits): number {
 }
 
 const COUNT_PROBLEM = /^\d+ (spoken words|scenes);/
+const CHAPTER_PROBLEM = /^chapters: "(.+)" is not in any ledger fact$/
+
+/**
+ * A rewrite cannot change chapter labels, so a label that only the narration of a replaced scene
+ * grounded is not the rewrite's fault.
+ */
+function chapterLostWithReplacedScene(
+  problem: string,
+  before: StudioScript,
+  after: StudioScript,
+): boolean {
+  const token = CHAPTER_PROBLEM.exec(problem)?.[1]
+  if (!token) return false
+  const kept = new Map(after.scenes.map((s) => [s.id, s.text]))
+  const replaced = before.scenes
+    .filter((s) => kept.get(s.id) !== s.text)
+    .map((s) => plainNarration(s.text))
+    .join('\n')
+  return claimCoveredByQuote(token, replaced)
+}
 
 /**
  * Problems the rewrite adds over the script it revises. A count problem the incoming script already
@@ -531,8 +552,9 @@ export function newProblems(
   const added: string[] = []
   for (const p of studioScriptProblems(after, ledger, limits, hook)) {
     const key = p.replace(COUNT_PROBLEM, '$1;')
-    if (!oldKeys.has(key)) added.push(p)
-    else if (
+    if (!oldKeys.has(key)) {
+      if (!chapterLostWithReplacedScene(p, before, after)) added.push(p)
+    } else if (
       /^spoken words;/.test(key) &&
       wordsOutside(after, limits) > wordsOutside(before, limits)
     ) {
@@ -676,9 +698,12 @@ export async function runCritic(
   let rejected: string[] = []
   let rounds = 0
   let unreadable: string | null = null
+  const finalRound = maxRounds + 1
+  const truthRound = maxRounds + 2
+  const steps = opts.truthRewrite ? truthRound : finalRound
 
   const scoreCurrent = async (label: string, round: number): Promise<Verdict[] | null> => {
-    deps.progress?.(Math.round(((round - 1) / (maxRounds + 1)) * 90), `${label}: scoring`)
+    deps.progress?.(Math.round(((round - 1) / steps) * 90), `${label}: scoring`)
     const out = await score(deps, {
       plan,
       ledger,
@@ -708,9 +733,9 @@ export async function runCritic(
     round: number,
     failing: Verdict[],
     targets: string[],
-    note: string,
+    label: string,
   ): Promise<boolean> => {
-    deps.progress?.(Math.round(((round - 0.5) / (maxRounds + 1)) * 90), note)
+    deps.progress?.(Math.round(((round - 0.5) / steps) * 90), `${label}: rewriting`)
     const out = await llm({
       system: rewriteSystem(prompts, limits, style),
       user: buildRewritePrompt(
@@ -737,12 +762,12 @@ export async function runCritic(
         : newProblems(current, applied.script, ledger, limits, hook)
     if (typeof applied !== 'string' && problems.length === 0) {
       if (applied.ignored.length > 0)
-        log.warn({ round, ignored: applied.ignored }, 'rewrite touched unflagged scenes, ignored')
+        log.warn({ round, pass: label, ignored: applied.ignored }, 'rewrite touched unflagged scenes, ignored')
       history.push({ round, before: current, after: applied.script })
       current = applied.script
       currentVerdicts = null
       rejected = []
-      log.info({ round, rewritten: targets }, 'rewrite accepted')
+      log.info({ round, pass: label, rewritten: targets }, 'rewrite accepted')
       return true
     }
     discarded.push({ round, problems })
@@ -750,6 +775,7 @@ export async function runCritic(
     log.warn(
       {
         round,
+        pass: label,
         problems: problems.length,
         first: problems.slice(0, 3).map((p) => clip(p, 160)),
       },
@@ -772,9 +798,9 @@ export async function runCritic(
       )
       break
     }
-    await rewriteStep(round, failing, targets, `round ${round}: rewriting`)
+    await rewriteStep(round, failing, targets, `round ${round}`)
   }
-  if (!currentVerdicts && !unreadable) await scoreCurrent('final check', maxRounds + 1)
+  if (!currentVerdicts && !unreadable) await scoreCurrent('final check', finalRound)
 
   const bestPass = () => passes.reduce((best, p) => (better(p, best) ? p : best))
   if (opts.truthRewrite) {
@@ -789,8 +815,8 @@ export async function runCritic(
         rejected = []
       }
       log.info({ failing: failedOf(truthFailing), targets }, 'truth rewrite')
-      const accepted = await rewriteStep(maxRounds + 1, truthFailing, targets, 'truth rewrite')
-      if (accepted) await scoreCurrent('truth rewrite', maxRounds + 1)
+      const accepted = await rewriteStep(truthRound, truthFailing, targets, 'truth rewrite')
+      if (accepted) await scoreCurrent('truth rewrite', truthRound)
     }
   }
 

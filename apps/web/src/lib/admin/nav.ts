@@ -16,6 +16,7 @@ export const ADMIN_ROUTES = {
   settings: '/admin/settings',
   director: '/admin/director',
   gateSettings: '/admin/gate-settings',
+  craft: '/admin/craft',
 } as const
 
 export type AdminIcon = 'overview' | 'pipeline' | 'generate' | 'instagram' | 'settings'
@@ -58,6 +59,7 @@ export const SETTINGS_TABS: readonly AdminTab[] = [
   { href: ADMIN_ROUTES.settings, label: 'General' },
   { href: ADMIN_ROUTES.director, label: 'Director' },
   { href: ADMIN_ROUTES.gateSettings, label: 'Gate' },
+  { href: ADMIN_ROUTES.craft, label: 'Craft' },
 ]
 
 export const NAV_GROUPS: readonly NavGroup[] = [

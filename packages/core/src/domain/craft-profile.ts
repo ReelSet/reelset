@@ -15,7 +15,7 @@ export const CRAFT_PROMPT_SLOTS = [
 ] as const
 export type RequiredPromptSlot = (typeof CRAFT_PROMPT_SLOTS)[number]
 
-/** Slots a profile may pin; without them the engine keeps its built-in data labels. */
+/** Pinned by every profile: the author stage reads them, so a job without them cannot run. */
 export const CRAFT_OPTIONAL_PROMPT_SLOTS = [
   'reelContext',
   'planFeedbackInvalid',
@@ -97,9 +97,9 @@ export const craftProfileSchema = z.strictObject({
     fixTask: promptPinSchema,
     reviewTask: promptPinSchema,
     imageCaptionTask: promptPinSchema,
-    reelContext: promptPinSchema.optional(),
-    planFeedbackInvalid: promptPinSchema.optional(),
-    planFeedbackNotJson: promptPinSchema.optional(),
+    reelContext: promptPinSchema,
+    planFeedbackInvalid: promptPinSchema,
+    planFeedbackNotJson: promptPinSchema,
   }),
   stages: z.strictObject({
     screenshot: z.boolean(),

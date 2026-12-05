@@ -6,6 +6,8 @@ export type Env = {
   MEDIA: R2Bucket
   BOX_URLS: string
   RENDER_BOX_TOKEN?: string
+  STUDIO_BOX_URL?: string
+  STUDIO_BOX_TOKEN?: string
   TTS_VOICE?: string
   AI?: Ai
   CHATTERBOX_URL?: string

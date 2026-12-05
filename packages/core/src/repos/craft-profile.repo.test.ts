@@ -2,7 +2,12 @@ import { Writable } from 'node:stream'
 import pino from 'pino'
 import { describe, expect, it } from 'vitest'
 import { craftProfileFixture } from '../domain/craft-profile.fixtures'
-import { CRAFT_PROMPT_SLOTS, parsePromptPin, promptSetHash } from '../domain/craft-profile'
+import {
+  CRAFT_OPTIONAL_PROMPT_SLOTS,
+  CRAFT_PROMPT_SLOTS,
+  parsePromptPin,
+  promptSetHash,
+} from '../domain/craft-profile'
 import { sha256Hex } from '../domain/hash'
 import { createLogger } from '../lib/logger'
 import {
@@ -26,11 +31,16 @@ type World = {
   profile: Record<string, unknown> | null
   models: Record<string, unknown>[]
   prompts: Record<string, unknown>[]
+  scriptPrompts: Record<string, unknown>[]
+}
+
+async function scriptRow(name: string, version: number, text = `${SENTINEL} ${name}`) {
+  return { name, version, kind: 'task', content: text, sha256: await sha256Hex(text) }
 }
 
 async function world(over: Partial<World> = {}, config = craftProfileFixture()): Promise<World> {
   const prompts = await Promise.all(
-    CRAFT_PROMPT_SLOTS.map(async (slot) => {
+    [...CRAFT_PROMPT_SLOTS, ...CRAFT_OPTIONAL_PROMPT_SLOTS].map(async (slot) => {
       const { name, version } = parsePromptPin(config.prompts[slot])
       const content = `${SENTINEL} ${slot}`
       return {
@@ -58,6 +68,7 @@ async function world(over: Partial<World> = {}, config = craftProfileFixture()):
     profile: { id: 'cp1', name: 'craft-ds', version: 1, status: 'active', config },
     models: [base('deepseek-flash', false), base('claude-haiku-5-5', true)],
     prompts,
+    scriptPrompts: [await scriptRow('studio.plan.tail', 2), await scriptRow('studio.hook.task', 1)],
     ...over,
   }
 }
@@ -66,7 +77,9 @@ function dbFor(w: World) {
   return fakeDb((sql) => {
     if (sql.includes('from "craft_profile"')) return w.profile ? [w.profile] : []
     if (sql.includes('from "llm_model"')) return w.models
-    if (sql.includes('from "studio_prompt"')) return w.prompts
+    if (sql.includes('from "studio_prompt"')) {
+      return sql.includes('like') ? w.scriptPrompts : w.prompts
+    }
     throw new Error(`unexpected statement: ${sql}`)
   }).db
 }
@@ -92,39 +105,70 @@ describe('resolveCraftProfile', () => {
       apiModel: 'deepseek-flash-api',
       keyEnv: 'SOME_KEY',
     })
-    expect(Object.keys(out.prompts).sort()).toEqual([...CRAFT_PROMPT_SLOTS].sort())
+    expect(Object.keys(out.prompts).sort()).toEqual(
+      [...CRAFT_PROMPT_SLOTS, ...CRAFT_OPTIONAL_PROMPT_SLOTS].sort(),
+    )
     expect(out.prompts.system).toMatchObject({ name: 'craft.system', version: 1 })
     expect(out.prompts.system.content).toContain(SENTINEL)
-    expect(out.promptSetHash).toBe(await promptSetHash(out.prompts))
+    expect(out.promptSetHash).toBe(await promptSetHash({ ...out.prompts, ...out.scriptPrompts }))
   })
 
-  it('resolves optional prompt slots only when the profile pins them', async () => {
+  it('resolves the script pipeline rows by name, and the hash moves when one of them does', async () => {
+    const w = await world()
+    const out = await resolveCraftProfile(dbFor(w), 'craft-ds', silent)
+    expect(Object.keys(out.scriptPrompts).sort()).toEqual(['studio.hook.task', 'studio.plan.tail'])
+    expect(out.scriptPrompts['studio.plan.tail']).toMatchObject({ version: 2 })
+    expect(out.scriptPrompts['studio.plan.tail']!.content).toContain(SENTINEL)
+
+    const bumped = await world({
+      scriptPrompts: [
+        await scriptRow('studio.plan.tail', 3),
+        await scriptRow('studio.hook.task', 1),
+      ],
+    })
+    const next = await resolveCraftProfile(dbFor(bumped), 'craft-ds', silent)
+    expect(next.promptSetHash).not.toBe(out.promptSetHash)
+  })
+
+  it('asks the database for the latest version of every studio.* row only', async () => {
+    const { db, log } = fakeDb((sql) => {
+      if (sql.includes('from "studio_prompt"')) return []
+      return []
+    })
+    const { resolveScriptPrompts } = await import('./studio-prompt.repo')
+    await resolveScriptPrompts(db)
+    const statement = log.find((s) => s.includes('from "studio_prompt"'))!
+    expect(statement).toContain('distinct on ("name")')
+    expect(statement).toContain('like')
+    expect(statement).toMatch(/order by "name", "version" desc/)
+  })
+
+  it('fails with prompt_corrupt for a script row whose text no longer matches its hash', async () => {
+    const w = await world()
+    w.scriptPrompts = [{ ...(await scriptRow('studio.plan.tail', 2)), content: 'tampered' }]
+    const err = await reasonOf(resolveCraftProfile(dbFor(w), 'craft-ds', silent))
+    expect(err.reason).toBe('prompt_corrupt')
+    expect(err.message).toContain('studio.plan.tail@2')
+    expect(err.message).not.toContain('tampered')
+  })
+
+  it('resolves the author slots at the version the profile pins', async () => {
     const config = craftProfileFixture() as unknown as { prompts: Record<string, string> }
     config.prompts['reelContext'] = 'craft.reelContext@3'
     const w = await world({}, config as never)
-    const content = `${SENTINEL} reelContext`
-    w.prompts.push({
-      name: 'craft.reelContext',
-      version: 3,
-      kind: 'task',
-      content,
-      sha256: await sha256Hex(content),
-    })
     const out = await resolveCraftProfile(dbFor(w), 'craft-ds', silent)
-    expect(Object.keys(out.prompts).sort()).toEqual([...CRAFT_PROMPT_SLOTS, 'reelContext'].sort())
     expect(out.prompts.reelContext).toMatchObject({ name: 'craft.reelContext', version: 3 })
-    expect(out.promptSetHash).toBe(await promptSetHash(out.prompts))
-
-    const plain = await resolveCraftProfile(dbFor(await world()), 'craft-ds', silent)
-    expect('reelContext' in plain.prompts).toBe(false)
+    expect(out.prompts.planFeedbackInvalid).toMatchObject({
+      name: 'craft.planFeedback.invalid',
+      version: 1,
+    })
+    expect(out.promptSetHash).toBe(await promptSetHash({ ...out.prompts, ...out.scriptPrompts }))
   })
 
-  it('fails with prompt_missing for a pinned optional slot whose version is absent', async () => {
-    const config = craftProfileFixture() as unknown as { prompts: Record<string, string> }
-    config.prompts['planFeedbackInvalid'] = 'craft.planFeedback.invalid@1'
-    const err = await reasonOf(
-      resolveCraftProfile(dbFor(await world({}, config as never)), 'craft-ds', silent),
-    )
+  it('fails with prompt_missing for an author slot whose version is absent', async () => {
+    const w = await world()
+    w.prompts = w.prompts.filter((p) => p['name'] !== 'craft.planFeedback.invalid')
+    const err = await reasonOf(resolveCraftProfile(dbFor(w), 'craft-ds', silent))
     expect(err.reason).toBe('prompt_missing')
     expect(err.message).toContain('planFeedbackInvalid')
   })

@@ -6,7 +6,7 @@ export const TOPIC_HASHTAG_MAX = 5
 export const MAX_CREDITED_CREATORS = 5
 
 export type CaptionCredit =
-  { kind: 'stock'; creator?: string | null } | { kind: 'demo'; repo?: string }
+  { kind: 'stock'; creator?: string | null; craft?: boolean } | { kind: 'demo'; repo?: string }
 
 export type CaptionInput = {
   title: string
@@ -25,13 +25,23 @@ export function topicHashtags(topics: readonly string[], limit = TOPIC_HASHTAG_M
   return [...new Set(tags)].slice(0, limit)
 }
 
-function creditLines(credits: readonly CaptionCredit[]): string[] {
-  const creators = [
-    ...new Set(credits.flatMap((c) => (c.kind === 'stock' && c.creator ? [c.creator.trim()] : []))),
+function stockCreators(credits: readonly CaptionCredit[], craft: boolean): string[] {
+  return [
+    ...new Set(
+      credits.flatMap((c) =>
+        c.kind === 'stock' && Boolean(c.craft) === craft && c.creator ? [c.creator.trim()] : [],
+      ),
+    ),
   ].slice(0, MAX_CREDITED_CREATORS)
+}
+
+function creditLines(credits: readonly CaptionCredit[]): string[] {
+  const creators = stockCreators(credits, false)
+  const craftCreators = stockCreators(credits, true)
   const repos = [...new Set(credits.flatMap((c) => (c.kind === 'demo' && c.repo ? [c.repo] : [])))]
   const lines: string[] = []
   if (creators.length) lines.push(`Stock video by ${creators.join(', ')} on Pexels (pexels.com)`)
+  for (const creator of craftCreators) lines.push(`Video: ${creator} / Pexels`)
   if (repos.length) lines.push(`Demo footage: github.com/${repos[0]}`)
   return lines
 }
@@ -61,7 +71,11 @@ export function buildCaption(input: CaptionInput): string {
 
 const captionCreditsSchema = z.array(
   z.union([
-    z.object({ kind: z.literal('stock'), creator: z.string().nullish() }),
+    z.object({
+      kind: z.literal('stock'),
+      creator: z.string().nullish(),
+      craft: z.boolean().optional(),
+    }),
     z.object({ kind: z.literal('demo'), repo: z.string().optional() }),
   ]),
 )

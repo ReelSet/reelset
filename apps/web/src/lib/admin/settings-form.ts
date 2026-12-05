@@ -75,6 +75,12 @@ const HINTS: Record<string, string> = {
     'Auto post only reels the gate said should be reels (your Agree/Disagree label wins). Reels the gate never judged are not auto posted, so keep gate_mode on Shadow or Live',
   instagram_publisher:
     'How reels reach Instagram: unofficial = the instagrapi login on the render box; official = the Meta API with the access token saved on the Instagram admin page',
+  reel_pipeline:
+    'Version used for new reels. studio-craft needs the profile below to resolve, otherwise the save is refused; items that cannot go craft fall back to classic',
+  craft_profile_name:
+    'Which craft profile (recipe) new craft renders use. Activate versions on the Craft tab',
+  studio_daily_spend_cap_usd:
+    'Craft (studio) LLM spend cap per UTC day, USD; over it, new items go classic',
   instagram_ai_label:
     "Official publisher only: mark each reel with Instagram's AI-generated label (is_ai_generated)",
 }

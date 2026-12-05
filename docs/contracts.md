@@ -183,7 +183,7 @@ An item appears only if `item.status = 'rendered'` AND it has a `render` with `s
 
 - Settings: `getSetting(db, SETTINGS.x, log)`; keys live in `app_setting`.
 - Spend: `recordSpend(db, { category, units, costUsd }, log)` for every LLM, embedding, TTS and render call; `spendTodayUsd(db, [...])`. Pipeline uses `llm|embedding|tts|render`; Ask uses category `ask` only (meta.kind = llm|embedding), so the two caps never mix.
-- Alerts: `sendAlert(db, env.ALERT_WEBHOOK_URL, { key, message, fields }, log)`, keys in `ALERT_KEYS`. Ingest owns: no_item_rendered_3h, source_lag, youtube_search_failing, spend_cap_reached, transcript_success_low, llm_quota_exhausted. Render owns: render_failure_rate_high (> 20% failed in the last hour), dead_letter_growing.
+- Alerts: `sendAlert(db, env.ALERT_WEBHOOK_URL, { key, message, fields }, log)`, keys in `ALERT_KEYS`. Ingest owns: no_item_rendered_3h, source_lag, youtube_search_failing, spend_cap_reached, transcript_success_low, llm_quota_exhausted. Render owns: render_failure_rate_high (> 20% failed in the last hour), dead_letter_growing, studio_failure_rate_high (> 20% of craft attempts broke in the last hour: box failed, lost or timed out), studio_fallback_rate_high (> 30% of craft attempts in 24 h ended as classic; fields count gate, honesty, cap, size, timeout and other). The studio daily cap sums `llm` spend rows with `meta.pipeline = studio-craft` since 00:00 UTC and reserves the profile's full `perReelUsd` (sized for the DeepSeek peak) per job.
 
 ## LLM + embeddings
 

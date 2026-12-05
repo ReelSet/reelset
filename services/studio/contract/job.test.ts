@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
   assertJobComplete,
+  BOX_ERRORS,
+  boxErrorSchema,
   craftProfileSchema,
+  healthSchema,
+  JOB_STATES,
+  jobStateSchema,
+  llmRowsFromCalls,
   modelCardSchema,
   OPTIONAL_PROMPT_SLOTS,
   PROMPT_SLOTS,
+  reportSchema,
   studioCraftJobSchema,
 } from './job'
 
@@ -29,6 +36,9 @@ function profile() {
       fixTask: 'craft.fixTask@1',
       reviewTask: 'craft.reviewTask@1',
       imageCaptionTask: 'craft.imageCaptionTask@1',
+      reelContext: 'craft.reelContext@1',
+      planFeedbackInvalid: 'craft.planFeedback.invalid@1',
+      planFeedbackNotJson: 'craft.planFeedback.notJson@1',
     },
     stages: {
       screenshot: true,
@@ -37,7 +47,12 @@ function profile() {
       fixRounds: 2,
       concurrency: 5,
     },
-    voice: { engine: 'edge', voice: 'en-US-AndrewMultilingualNeural', rate: '+10%', fallback: null },
+    voice: {
+      engine: 'edge',
+      voice: 'en-US-AndrewMultilingualNeural',
+      rate: '+10%',
+      fallback: null,
+    },
     gate: { maxFallbackScenes: 2, requireHonestyLint: true },
     encode: { maxBytes: 40_000_000, crf: 23 },
     budget: { perReelUsd: 0.8 },
@@ -59,7 +74,10 @@ function card(id: string) {
 
 function job() {
   const prompts = Object.fromEntries(
-    PROMPT_SLOTS.map((slot) => [slot, { name: `craft.${slot}`, version: 1, sha256: sha, content: 'x' }]),
+    PROMPT_SLOTS.map((slot) => [
+      slot,
+      { name: `craft.${slot}`, version: 1, sha256: sha, content: 'x' },
+    ]),
   )
   return {
     jobId: 'job-1',
@@ -70,9 +88,16 @@ function job() {
     images: [],
     broll: [],
     profile: profile(),
-    models: { 'deepseek-flash': card('deepseek-flash'), 'claude-haiku-5-5': card('claude-haiku-5-5') },
+    models: {
+      'deepseek-flash': card('deepseek-flash'),
+      'claude-haiku-5-5': card('claude-haiku-5-5'),
+    },
     prompts,
     promptSet: sha,
+    profileRef: 'craft-ds@1',
+    scriptPrompts: {
+      'studio.plan.tail': { name: 'studio.plan.tail', version: 3, sha256: sha, content: 'x' },
+    },
   }
 }
 
@@ -156,21 +181,44 @@ describe('studioCraftJobSchema', () => {
     expect(studioCraftJobSchema.safeParse(j).success).toBe(false)
   })
 
-  it('carries optional prompt slots when the profile pins them and not otherwise', () => {
-    const p = profile() as Record<string, any>
-    p.prompts.reelContext = 'craft.reelContext@1'
-    expect(craftProfileSchema.safeParse(p).success).toBe(true)
+  it.each(['reelContext', 'planFeedbackInvalid', 'planFeedbackNotJson'])(
+    'rejects a profile that does not pin %s',
+    (slot) => {
+      const p = profile() as Record<string, any>
+      expect(craftProfileSchema.safeParse(p).success).toBe(true)
+      delete p.prompts[slot]
+      expect(craftProfileSchema.safeParse(p).success).toBe(false)
+    },
+  )
+
+  it('lists the three author slots beyond the base eight', () => {
     expect([...OPTIONAL_PROMPT_SLOTS].sort()).toEqual([
       'planFeedbackInvalid',
       'planFeedbackNotJson',
       'reelContext',
     ])
+  })
 
+  it('carries optional prompt slots when the job resolves them and not otherwise', () => {
     const j = job() as Record<string, any>
     j.prompts.reelContext = { name: 'craft.reelContext', version: 1, sha256: sha, content: 'x' }
     expect(studioCraftJobSchema.safeParse(j).success).toBe(true)
     j.prompts.notASlot = { name: 'x', version: 1, sha256: sha, content: 'x' }
     expect(studioCraftJobSchema.safeParse(j).success).toBe(false)
+  })
+
+  it('carries the profile pin and the script pipeline rows by name', () => {
+    const parsed = studioCraftJobSchema.parse(job())
+    expect(parsed.profileRef).toBe('craft-ds@1')
+    expect(parsed.scriptPrompts['studio.plan.tail']!.version).toBe(3)
+    const { profileRef: _p, ...noRef } = job()
+    expect(studioCraftJobSchema.safeParse(noRef).success).toBe(false)
+    const { scriptPrompts: _s, ...noScript } = job()
+    expect(studioCraftJobSchema.safeParse(noScript).success).toBe(false)
+    expect(studioCraftJobSchema.safeParse({ ...job(), profileRef: 'craft-ds' }).success).toBe(false)
+    const bad = job() as Record<string, any>
+    bad.scriptPrompts['studio.plan.tail'].sha256 = 'nope'
+    expect(studioCraftJobSchema.safeParse(bad).success).toBe(false)
   })
 
   it('assertJobComplete names the missing model and never any content', () => {
@@ -196,5 +244,112 @@ describe('studioCraftJobSchema', () => {
     }
     const parsed = studioCraftJobSchema.parse(j)
     expect(parsed.broll[0]!.id).toBe('123')
+  })
+})
+
+describe('box contract', () => {
+  const report = () => ({
+    jobId: 'job-1',
+    itemId: 'item-1',
+    pipeline: 'studio-craft',
+    profile: 'craft-ds@3',
+    promptSet: sha,
+    kitVersion: 1,
+    prompts: [{ slot: 'system', name: 'craft.system', version: 1, sha256: sha }],
+    stages: [{ name: 'author', ms: 1200, ok: true }],
+    llm: [
+      {
+        role: 'planner',
+        model: 'deepseek-flash',
+        calls: 2,
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0.01,
+        peak: false,
+      },
+    ],
+    totalUsd: 0.01,
+    fallbacks: [{ sceneId: 's3', reason: 'compile' }],
+    gateReasons: [],
+    warnings: [],
+    pexelsCredits: [
+      {
+        creator: 'Jo',
+        creatorUrl: 'https://www.pexels.com/@jo',
+        pageUrl: 'https://www.pexels.com/video/1',
+      },
+    ],
+    video: { bytes: 5_000_000, durationSec: 41.2, width: 1080, height: 1920, crf: 23 },
+    poster: { bytes: 90_000 },
+  })
+
+  it('accepts a full report and a minimal one', () => {
+    expect(reportSchema.safeParse(report()).success).toBe(true)
+    const { video, poster, ...minimal } = report()
+    expect(reportSchema.safeParse(minimal).success).toBe(true)
+  })
+
+  it('is strict so prompt text cannot ride along', () => {
+    expect(reportSchema.safeParse({ ...report(), promptText: 'x' }).success).toBe(false)
+    const r = report() as Record<string, any>
+    r.prompts[0].content = 'x'
+    expect(reportSchema.safeParse(r).success).toBe(false)
+    const s = report() as Record<string, any>
+    s.pipeline = 'classic'
+    expect(reportSchema.safeParse(s).success).toBe(false)
+  })
+
+  it('parses every job state and keeps the report optional', () => {
+    for (const state of JOB_STATES) expect(jobStateSchema.safeParse({ state }).success).toBe(true)
+    expect(jobStateSchema.safeParse({ state: 'gated', reasons: ['s1:safety:eval'] }).success).toBe(
+      true,
+    )
+    expect(jobStateSchema.safeParse({ state: 'done', report: report() }).success).toBe(true)
+    expect(jobStateSchema.safeParse({ state: 'weird' }).success).toBe(false)
+  })
+
+  it('parses health', () => {
+    const ok = {
+      ok: true,
+      freeMemMb: 2048,
+      memTotalMb: 3900,
+      memUsedMb: 1852,
+      swapUsedMb: 120,
+      load1: 0.42,
+      running: null,
+      version: '1',
+    }
+    expect(healthSchema.safeParse(ok).success).toBe(true)
+    const { load1: _l, ...noLoad } = ok
+    expect(healthSchema.safeParse(noLoad).success).toBe(false)
+    expect(healthSchema.safeParse({ ...ok, running: 'job-1' }).success).toBe(true)
+    expect(healthSchema.safeParse({ ...ok, extra: 1 }).success).toBe(false)
+  })
+
+  it('exposes the box error shapes', () => {
+    expect(BOX_ERRORS.busy).toEqual({ status: 429, body: { error: 'busy' } })
+    expect(BOX_ERRORS.inProgress).toEqual({ status: 409, body: { error: 'in_progress' } })
+    expect(BOX_ERRORS.unauthorized).toEqual({ status: 401, body: { error: 'unauthorized' } })
+    for (const e of Object.values(BOX_ERRORS))
+      expect(boxErrorSchema.safeParse(e.body).success).toBe(true)
+  })
+
+  it('aggregates call records by role, model and peak', () => {
+    const rec = (role: string, peak: boolean) => ({
+      role,
+      model: 'm',
+      input: 10,
+      output: 2,
+      cacheRead: 1,
+      cacheWrite: 0,
+      usd: 0.5,
+      peak,
+    })
+    const rows = llmRowsFromCalls([rec('writer', false), rec('writer', false), rec('writer', true)])
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ calls: 2, inputTokens: 20, cacheReadTokens: 2, costUsd: 1 })
+    expect(rows[1]).toMatchObject({ calls: 1, peak: true })
   })
 })

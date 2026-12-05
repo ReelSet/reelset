@@ -29,6 +29,43 @@ describe('buildCaption', () => {
     ])
   })
 
+  it('credits craft reel clips as "Video: <creator> / Pexels" and keeps classic wording', () => {
+    const craft = buildCaption({
+      ...base,
+      credits: [
+        { kind: 'stock', creator: 'Ana Lee', craft: true },
+        { kind: 'stock', creator: 'Bo Chen', craft: true },
+        { kind: 'stock', creator: 'Ana Lee', craft: true },
+      ],
+    })
+    expect(craft.split('\n\n')[2]).toBe('Video: Ana Lee / Pexels\nVideo: Bo Chen / Pexels')
+    expect(craft).not.toMatch(/Stock video/)
+
+    const classic = buildCaption({ ...base, credits: [{ kind: 'stock', creator: 'Ana Lee' }] })
+    expect(classic.split('\n\n')[2]).toBe('Stock video by Ana Lee on Pexels (pexels.com)')
+  })
+
+  it('limits craft credit lines and ignores unnamed creators', () => {
+    const credits = [
+      ...Array.from({ length: 8 }, (_, i) => ({
+        kind: 'stock' as const,
+        creator: `C${i}`,
+        craft: true,
+      })),
+      { kind: 'stock' as const, creator: null, craft: true },
+    ]
+    const lines = buildCaption({ ...base, credits })
+      .split('\n')
+      .filter((l) => l.startsWith('Video: '))
+    expect(lines).toEqual([
+      'Video: C0 / Pexels',
+      'Video: C1 / Pexels',
+      'Video: C2 / Pexels',
+      'Video: C3 / Pexels',
+      'Video: C4 / Pexels',
+    ])
+  })
+
   it('falls back to tldr then title and omits empty credit blocks', () => {
     expect(buildCaption({ ...base, hook: null }).startsWith('Widget 2.0 ships a cache.')).toBe(true)
     expect(
@@ -73,5 +110,20 @@ describe('parseCaptionCredits', () => {
     ])
     expect(parseCaptionCredits([{ kind: 'other' }])).toEqual([])
     expect(parseCaptionCredits(null)).toEqual([])
+  })
+
+  it('keeps the craft flag of a stored craft credit', () => {
+    expect(
+      parseCaptionCredits([
+        {
+          kind: 'stock',
+          provider: 'pexels',
+          creator: 'A',
+          creatorUrl: 'https://www.pexels.com/@a',
+          url: 'https://www.pexels.com/video/x-1/',
+          craft: true,
+        },
+      ]),
+    ).toEqual([{ kind: 'stock', creator: 'A', craft: true }])
   })
 })

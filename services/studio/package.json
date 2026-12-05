@@ -15,7 +15,6 @@
     "@anthropic-ai/sdk": "1.7.0",
     "@remotion/bundler": "4.0.539",
     "@remotion/cli": "4.0.539",
-    "@remotion/google-fonts": "4.0.539",
     "@remotion/paths": "4.0.539",
     "@remotion/renderer": "4.0.539",
     "@remotion/shapes": "4.0.539",

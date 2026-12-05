@@ -16,6 +16,7 @@ import {
   deterministicScores,
   fleschKincaidGrade,
   hypeWordsIn,
+  newProblems,
   offlineVerdicts,
   rewriteSystem,
   runCritic,
@@ -438,3 +439,81 @@ describe('prod critic: rounds 3 and one targeted truth rewrite', () => {
 function worseThan() {
   return { ...NEW_HOOK, text: '@point By *2099* a stranger / can read your *messages.*' }
 }
+
+describe('chapter labels grounded only by a scene the rewrite replaces', () => {
+  const prod = { ...base, maxRounds: PROD_CRITIC_ROUNDS, truthRewrite: true }
+  const calmId = 'calm'
+  const DIAGNOSE_TEXT =
+    '@present The agency also said recent advances / @one_up in quantum computing do not pose / @think an immediate threat, so *diagnose* first.'
+  const withDiagnose = (): StudioScript => {
+    const s = withScene(golden, calmId, DIAGNOSE_TEXT)
+    s.chapters = ['LOCK', 'QUANTUM', 'DIAGNOSE', 'STANDARDS']
+    return s
+  }
+  const rephrased = () => ({
+    ...clone(golden.scenes.find((x) => x.id === calmId)!),
+    text: '@present The agency also said recent advances / @one_up in quantum computing do not pose / @think an immediate threat, so *check* first.',
+  })
+
+  it('fixture: the chapter is grounded by the narration and by nothing else', () => {
+    const before = withDiagnose()
+    expect(studioScriptProblems(before, ledger, STUDIO_LIMITS, null)).toEqual([])
+    const after = withScene(before, calmId, rephrased().text)
+    expect(studioScriptProblems(after, ledger, STUDIO_LIMITS, null)).toEqual([
+      'chapters: "DIAGNOSE" is not in any ledger fact',
+    ])
+  })
+
+  it('does not count the chapter as new when the rewrite replaced its only grounding', () => {
+    const before = withDiagnose()
+    const after = withScene(before, calmId, rephrased().text)
+    expect(newProblems(before, after, ledger, STUDIO_LIMITS, null)).toEqual([])
+  })
+
+  it('still counts a chapter the replaced scene never grounded', () => {
+    const before = withDiagnose()
+    const after = withScene(before, calmId, rephrased().text)
+    after.chapters = ['LOCK', 'QUANTUM', 'ZEBRA', 'STANDARDS']
+    expect(newProblems(before, after, ledger, STUDIO_LIMITS, null)).toEqual([
+      'chapters: "ZEBRA" is not in any ledger fact',
+    ])
+  })
+
+  it('accepts the truth rewrite instead of discarding it, and the run passes', async () => {
+    const failCalm = { 'claims-match-facts': [calmId] }
+    const { deps, lines } = fakeDeps([
+      scores(failCalm),
+      rewrite(rephrased()),
+      scores(),
+    ])
+    const out = await runCritic(
+      deps,
+      { ...input, script: withDiagnose() },
+      { ...prod, maxRounds: 3, truthRewrite: false },
+    )
+    expect(out.discarded).toEqual([])
+    expect(out.history).toHaveLength(1)
+    expect(out.reviewed.failed).toEqual([])
+    expect(lines.some((l) => l.msg === 'rewrite discarded')).toBe(false)
+  })
+
+  it('labels the final check and the truth rewrite with different rounds', async () => {
+    const failTruth = { 'claims-match-facts': [calmId] }
+    const { deps, lines } = fakeDeps([
+      scores(failTruth),
+      rewrite(withScene(golden, calmId, DIAGNOSE_TEXT).scenes.find((x) => x.id === calmId)!),
+      scores(failTruth),
+      rewrite(rephrased()),
+      scores(),
+    ])
+    await runCritic(deps, input, { ...prod, maxRounds: 1 })
+    const scored = lines.filter((l) => l.msg === 'round scored').map((l) => [l.obj.pass, l.obj.round])
+    expect(scored).toEqual([
+      ['round 1', 1],
+      ['final check', 2],
+      ['truth rewrite', 3],
+    ])
+    const accepted = lines.filter((l) => l.msg === 'rewrite accepted').map((l) => l.obj.pass)
+    expect(accepted).toEqual(['round 1', 'truth rewrite'])
+  })
+})

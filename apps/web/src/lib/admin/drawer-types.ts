@@ -15,6 +15,22 @@ export type ScriptView = {
   outro: string
 }
 
+export type RenderPipelineView = {
+  pipeline: string
+  label: string
+  profile: string | null
+  promptSet: string | null
+  kitVersion: number | null
+  totalUsd: number | null
+  fellBack: { reason: string; reasons: string[] } | null
+  fallbacks: { sceneId: string; reason: string }[]
+  gateReasons: string[]
+  warnings: string[]
+  pexelsCredits: { creator: string; creatorUrl: string; pageUrl: string }[]
+}
+
+export type RenderVersionOption = { id: string; label: string }
+
 export type ItemDrawerData = {
   now: string
   item: {
@@ -50,7 +66,9 @@ export type ItemDrawerData = {
     videoDurationMs: number | null
     bytes: number | null
     hasVideo: boolean
+    pipeline: RenderPipelineView
   }[]
+  renderVersions: RenderVersionOption[]
   video: { url: string; posterUrl: string | null } | null
   narrationProvider: string | null
   spend: { category: string; costUsd: number; label: string | null }[]

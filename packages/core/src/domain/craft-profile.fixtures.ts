@@ -19,6 +19,9 @@ export function craftProfileFixture(): CraftProfileConfig {
       fixTask: 'craft.fixTask@1',
       reviewTask: 'craft.reviewTask@1',
       imageCaptionTask: 'craft.imageCaptionTask@1',
+      reelContext: 'craft.reelContext@1',
+      planFeedbackInvalid: 'craft.planFeedback.invalid@1',
+      planFeedbackNotJson: 'craft.planFeedback.notJson@1',
     },
     stages: {
       screenshot: true,

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+  CraftProfileError,
   StaleTransitionError,
   claudeCostUsd,
   claudeModelSchema,
@@ -8,28 +9,51 @@ import {
   renderKey as computeRenderKey,
   type DirectorMeta,
   type DirectorPayload,
+  reelPipelineSchema,
   type ItemStatus,
   type Logger,
+  type ReelPipelineId,
   type ReelScript,
+  type ResolvedCraftProfile,
   type SpendInput,
   type TransitionInput,
 } from '@reelset/core'
 import {
   createContainerClient,
   type ContainerClient,
+  type DownloadedAsset,
   type ContainerFetcher,
   type RenderMetadata,
 } from './container-client'
 import {
   BUSY_MAX_DEFERRALS,
   BUSY_RETRY_DELAY_SECONDS,
+  MAX_POSTER_BYTES,
   MAX_VIDEO_BYTES,
   MEDIA_CACHE_CONTROL,
   PRIORITY_BUSY_RETRY_DELAY_SECONDS,
   PRIORITY_YIELD_DELAY_SECONDS,
   PRIORITY_YIELD_MAX_AGE_MS,
+  STUDIO_CHECK_IN_DELAY_SECONDS,
+  STUDIO_TIME_LIMIT_MS,
   TEMPLATE_VERSION,
 } from './constants'
+import {
+  CRAFT_PIPELINE,
+  buildStudioJob,
+  craftCredits,
+  craftEstimateSpendRow,
+  craftSpendRows,
+  missingPrompt,
+  pipelineMeta,
+  type CraftDeps,
+  type CraftFallbackReason,
+  type StudioReport,
+  type StudioState,
+} from './craft'
+import { studioCapExceeded } from './alerts'
+import { isCheckIn, pipelineFor, requestedPipeline, type PipelineDecision } from './pipeline'
+import { putStreamed } from './stream'
 import { RenderJobError, isBusyCode } from './errors'
 import {
   MAX_NARRATION_SECONDS,
@@ -56,7 +80,7 @@ import {
   sourceImageUrls,
   type FailureDecision,
 } from './plan'
-import type { ItemForRender, RenderStore } from './store'
+import type { ItemForRender, RenderRow, RenderStore } from './store'
 import {
   dropNarration,
   loadNarration,
@@ -70,6 +94,8 @@ export const jobMessageSchema = z.object({
   attempt: z.number().int().nonnegative().optional(),
   deferrals: z.number().int().nonnegative().optional(),
   priority: z.boolean().optional(),
+  /** Absent means "decide": the message, the item's latest render, then the reel_pipeline setting. */
+  pipeline: reelPipelineSchema.optional(),
 })
 export type JobMessage = z.infer<typeof jobMessageSchema>
 
@@ -95,11 +121,19 @@ export type ConsumerDeps = {
   broll?: (script: ReelScript, item: ItemForRender) => Promise<BrollPick[]>
   /** Director config for the box, or null when switched off; a failure renders without it. */
   director?: () => Promise<DirectorPayload | null>
+  /** The studio-craft engine; without it every job is classic. */
+  craft?: CraftDeps
   log: Logger
   now?: () => number
 }
 
-type Progress = { status: ItemStatus; renderKey: string | null }
+type Progress = {
+  status: ItemStatus
+  renderKey: string | null
+  pipeline: ReelPipelineId
+  /** A craft job already on the studio box keeps its 'rendering' row through retries. */
+  holdRender: boolean
+}
 
 export async function processRenderJob(
   deps: ConsumerDeps,
@@ -115,7 +149,12 @@ export async function processRenderJob(
   const log = deps.log.child({ itemId, deliveryAttempts })
   log.info('render job started')
 
-  const progress: Progress = { status: 'embedded', renderKey: null }
+  const progress: Progress = {
+    status: 'embedded',
+    renderKey: null,
+    pipeline: parsed.data.pipeline ?? 'classic',
+    holdRender: false,
+  }
   let item: ItemForRender | null = null
   try {
     item = await deps.store.loadItem(itemId)
@@ -131,11 +170,13 @@ export async function processRenderJob(
       log.warn('stale transition, another delivery advanced the item; acking')
       return { action: 'ack' }
     }
-    const deferral = busyDeferral(err, parsed.data)
+    const deferral = busyDeferral(err, parsed.data, progress)
     if (deferral) {
       // The box is still rendering this very job: it stays 'rendering', not back in the queue.
       const stillOurs = err instanceof RenderJobError && err.code === 'in_progress'
-      if (!stillOurs) await releaseRenderForRetry(deps, progress.renderKey, log)
+      if (!stillOurs && !progress.holdRender) {
+        await releaseRenderForRetry(deps, progress.renderKey, log)
+      }
       log.info({ deferrals: deferral.message.deferrals }, 'render box busy, deferring job')
       return deferral
     }
@@ -148,18 +189,39 @@ export async function processRenderJob(
   }
 }
 
+type DeferResult = Extract<JobResult, { action: 'defer' }>
+
+/** The next message of a job that waits: keeps the queue-jump flag and the version it runs as. */
+function deferredMessage(
+  message: JobMessage,
+  progress: Pick<Progress, 'pipeline'>,
+  deferrals: number,
+): JobMessage {
+  const pipeline =
+    message.pipeline !== undefined || progress.pipeline !== 'classic'
+      ? progress.pipeline
+      : undefined
+  return {
+    itemId: message.itemId,
+    deferrals,
+    ...(pipeline ? { pipeline } : {}),
+    ...(message.priority ? { priority: true } : {}),
+  }
+}
+
 /** A busy box is waiting, not failing: re-enqueue a fresh message so the retry budget stays intact. */
 function busyDeferral(
   err: unknown,
   message: JobMessage,
-): Extract<JobResult, { action: 'defer' }> | null {
+  progress: Pick<Progress, 'pipeline'>,
+): DeferResult | null {
   if (!(err instanceof RenderJobError) || !isBusyCode(err.code)) return null
   const deferrals = (message.deferrals ?? 0) + 1
   if (deferrals > BUSY_MAX_DEFERRALS) return null
   return {
     action: 'defer',
     delaySeconds: message.priority ? PRIORITY_BUSY_RETRY_DELAY_SECONDS : BUSY_RETRY_DELAY_SECONDS,
-    message: { itemId: message.itemId, deferrals, ...(message.priority ? { priority: true } : {}) },
+    message: deferredMessage(message, progress, deferrals),
   }
 }
 
@@ -184,17 +246,37 @@ async function runJob(
   const script = reelScriptSchema.safeParse(item.script)
   if (!script.success) throw new RenderJobError('script_invalid', 'item script failed validation')
 
+  const routed = await routePipeline(deps, item, message, log)
+  const { decision } = routed
+  progress.pipeline = decision.pipeline
+  const craft = decision.pipeline === CRAFT_PIPELINE
   const key = await computeRenderKey({
     itemId: item.id,
     contentHash: item.contentHash,
     promptVersion: item.promptVersion,
     templateVersion: TEMPLATE_VERSION,
     voice: deps.voice,
+    ...(craft ? { pipeline: decision.pipeline } : {}),
   })
   progress.renderKey = key
-  const rlog = log.child({ renderKey: key, jobId: containerJobId(key) })
+  const rlog = log.child({
+    renderKey: key,
+    jobId: containerJobId(key),
+    pipeline: decision.pipeline,
+    ...(craft && routed.resolved
+      ? { profile: `${routed.resolved.name}@${routed.resolved.version}` }
+      : {}),
+  })
+  if (decision.fellBackFrom) {
+    rlog.warn({ reason: decision.reason, from: decision.fellBackFrom }, 'craft reel not possible')
+  }
 
-  const existing = await deps.store.ensureRender(item.id, key, Number(TEMPLATE_VERSION))
+  const existing = await deps.store.ensureRender(
+    item.id,
+    key,
+    Number(TEMPLATE_VERSION),
+    craft ? decision.pipeline : undefined,
+  )
   const action = decideRenderAction(item.status, existing)
   rlog.info({ action: action.kind, renderStatus: existing.status }, 'render decision')
   if (action.kind === 'skip') return { action: 'ack' }
@@ -214,15 +296,44 @@ async function runJob(
         message: {
           itemId: item.id,
           ...(message.deferrals ? { deferrals: message.deferrals } : {}),
+          ...(message.pipeline ? { pipeline: message.pipeline } : {}),
         },
       }
     }
   }
 
+  if (craft) {
+    return runCraft(
+      {
+        deps,
+        item,
+        progress,
+        log: rlog,
+        message,
+        key,
+        existing,
+        deliveryAttempts,
+        resolved: routed.resolved,
+      },
+      routed.resolved,
+      script.data,
+    )
+  }
+
   await deps.store.markRendering(key, !checkIn)
   const prepared = await narrate(deps, script.data, key, rlog)
   const { narration, script: renderScript } = prepared
-  const metadata = await renderAndUpload(deps, item, renderScript, key, narration, rlog)
+  const metadata = await renderAndUpload(
+    deps,
+    item,
+    renderScript,
+    key,
+    narration,
+    rlog,
+    decision.fellBackFrom
+      ? { pipelineMeta: { fellBackFrom: decision.fellBackFrom, reason: decision.reason } }
+      : undefined,
+  )
   const provider = narrationProvider(prepared, metadata)
   logNarrationProvider(deps, provider, rlog)
   await recordSpend(deps, metadata, key, narration, provider, rlog)
@@ -238,6 +349,71 @@ async function runJob(
   if (narration) await dropNarration(deps.media, key, rlog)
   rlog.info({ durationMs: metadata.durationMs, bytes: metadata.bytes }, 'render job done')
   return { action: 'ack' }
+}
+
+type Routed = { decision: PipelineDecision; resolved: ResolvedCraftProfile | null }
+
+/**
+ * Which version renders this item. The profile is resolved here, before the render key exists,
+ * so a missing model or prompt sends the item to classic instead of failing mid-job.
+ */
+async function routePipeline(
+  deps: ConsumerDeps,
+  item: ItemForRender,
+  message: JobMessage,
+  log: Logger,
+): Promise<Routed> {
+  const craft = deps.craft
+  if (!craft) {
+    const wantsCraft = message.pipeline === CRAFT_PIPELINE
+    return {
+      decision: wantsCraft
+        ? { pipeline: 'classic', reason: 'studio_unconfigured', fellBackFrom: CRAFT_PIPELINE }
+        : { pipeline: 'classic', reason: 'message' },
+      resolved: null,
+    }
+  }
+  const settings = await craft.settings()
+  const latest = message.pipeline ? null : await deps.store.latestDoneRender(item.id)
+  const asked = requestedPipeline(message, latest, settings)
+  const configured = craft.client !== null
+  let resolved: ResolvedCraftProfile | null = null
+  let profileError: string | null = null
+  let spentToday = 0
+  if (asked.pipeline === CRAFT_PIPELINE && configured && !isCheckIn(message)) {
+    try {
+      resolved = await craft.resolveProfile(settings.craftProfileName)
+    } catch (err) {
+      profileError = err instanceof CraftProfileError ? err.reason : 'resolve_failed'
+      log.warn(
+        { profile: settings.craftProfileName, reason: profileError },
+        'craft profile unusable',
+      )
+    }
+    if (resolved) spentToday = await deps.store.studioSpentTodayUsd()
+  }
+  const decision = pipelineFor(
+    message,
+    item,
+    latest,
+    {
+      ...settings,
+      studioConfigured: configured,
+      perReelUsd: resolved?.profile.budget.perReelUsd ?? null,
+      profileError,
+      promptMissing: resolved ? missingPrompt(resolved) : null,
+    },
+    spentToday,
+  )
+  log.info(
+    {
+      pipeline: decision.pipeline,
+      reason: decision.reason,
+      ...(decision.fellBackFrom ? { from: decision.fellBackFrom, spentToday } : {}),
+    },
+    'pipeline chosen',
+  )
+  return { decision, resolved: decision.pipeline === CRAFT_PIPELINE ? resolved : null }
 }
 
 type Prepared = { narration: Narration | null; script: ReelScript; provider: RemoteProvider | null }
@@ -391,6 +567,7 @@ async function renderAndUpload(
   key: string,
   narration: Narration | null,
   log: Logger,
+  extraDone?: { pipelineMeta: Record<string, unknown> },
 ): Promise<RenderMetadata> {
   const jobId = containerJobId(key)
   const broll = await fetchBroll(deps, item, script, log)
@@ -418,50 +595,55 @@ async function renderAndUpload(
     director: director ?? undefined,
   })
   try {
-    if (metadata.bytes > MAX_VIDEO_BYTES) throw new RenderJobError('too_large', 'video over 40 MB')
-
-    const video = await client.download(jobId, 'video')
-    const poster = await client.download(jobId, 'poster')
-    const thumb = await downloadThumb(client, jobId, log)
-    if (video.byteLength !== metadata.bytes) {
-      throw new RenderJobError('bad_container_response', 'video size does not match metadata')
+    if (metadata.bytes > MAX_VIDEO_BYTES) {
+      throw new RenderJobError('too_large', `video over ${MAX_VIDEO_BYTES / MB} MB`)
     }
 
     const videoKey = videoKeyFor(item.id, key)
     const posterKey = posterKeyFor(item.id, key)
-    const thumbKey = thumb ? thumbKeyFor(item.id, key) : null
     const customMetadata = { itemId: item.id, renderKey: key }
-    try {
-      await deps.media.put(videoKey, video, {
-        httpMetadata: { contentType: 'video/mp4', cacheControl: MEDIA_CACHE_CONTROL },
+    const video = await client.download(jobId, 'video')
+    assertLength(video.contentLength, metadata.bytes)
+    await putStreamed(
+      deps.media,
+      videoKey,
+      video.body,
+      {
+        expectedBytes: metadata.bytes,
+        maxBytes: MAX_VIDEO_BYTES,
+        contentType: 'video/mp4',
         customMetadata,
-      })
-      await deps.media.put(posterKey, poster, {
-        httpMetadata: { contentType: 'image/jpeg', cacheControl: MEDIA_CACHE_CONTROL },
+      },
+      log,
+    )
+    const poster = await client.download(jobId, 'poster')
+    assertLength(poster.contentLength, metadata.posterBytes)
+    await putStreamed(
+      deps.media,
+      posterKey,
+      poster.body,
+      {
+        expectedBytes: metadata.posterBytes,
+        maxBytes: MAX_POSTER_BYTES,
+        contentType: 'image/jpeg',
         customMetadata,
-      })
-      if (thumb && thumbKey) {
-        await deps.media.put(thumbKey, thumb, {
-          httpMetadata: { contentType: 'image/webp', cacheControl: MEDIA_CACHE_CONTROL },
-          customMetadata,
-        })
-      }
-    } catch (err) {
-      log.error({ videoKey, ...errorFields(err) }, 'r2 upload failed')
-      throw new RenderJobError('upload_failed', 'r2 put failed')
-    }
-    log.info({ videoKey, posterKey, thumbKey, bytes: video.byteLength }, 'uploaded to r2')
+      },
+      log,
+    )
+    const thumbKey = await uploadThumb(deps, client, jobId, item.id, key, customMetadata, log)
+    log.info({ videoKey, posterKey, thumbKey, bytes: metadata.bytes }, 'uploaded to r2')
 
     await deps.store.markDone(key, {
       videoKey,
       posterKey,
       thumbKey,
-      bytes: video.byteLength,
+      bytes: metadata.bytes,
       videoDurationMs: metadata.durationMs,
       renderMs: metadata.renderMs,
       credits: metadata.credits,
       box: metadata.box,
       director: metadata.director,
+      ...(extraDone ? { pipelineMeta: extraDone.pipelineMeta } : {}),
     })
     return metadata
   } finally {
@@ -469,17 +651,356 @@ async function renderAndUpload(
   }
 }
 
+const MB = 1024 * 1024
+
 // A box image from before thumbnails has no thumb asset; grids fall back to the poster.
-async function downloadThumb(
+async function uploadThumb(
+  deps: ConsumerDeps,
   client: ContainerClient,
   jobId: string,
+  itemId: string,
+  key: string,
+  customMetadata: Record<string, string>,
   log: Logger,
-): Promise<ArrayBuffer | null> {
+): Promise<string | null> {
+  let thumb: DownloadedAsset
   try {
-    return await client.download(jobId, 'thumb')
+    thumb = await client.download(jobId, 'thumb')
   } catch (err) {
     log.warn(errorFields(err), 'thumb not available, grids will use the poster')
     return null
+  }
+  const thumbKey = thumbKeyFor(itemId, key)
+  await putStreamed(
+    deps.media,
+    thumbKey,
+    thumb.body,
+    {
+      expectedBytes: thumb.contentLength,
+      maxBytes: MAX_POSTER_BYTES,
+      contentType: 'image/webp',
+      customMetadata,
+    },
+    log,
+  )
+  return thumbKey
+}
+
+function assertLength(contentLength: number | null, expected: number | null): void {
+  if (contentLength !== null && expected !== null && contentLength !== expected) {
+    throw new RenderJobError('bad_container_response', 'download size does not match metadata')
+  }
+}
+
+type CraftRun = {
+  /** Set when this delivery resolved the profile; check-ins on a submitted job leave it null. */
+  resolved?: ResolvedCraftProfile | null
+  deps: ConsumerDeps
+  item: ItemForRender
+  progress: Progress
+  log: Logger
+  message: JobMessage
+  key: string
+  existing: RenderRow
+  deliveryAttempts: number
+}
+
+const FALLBACK_STATE_REASON: Record<'gated' | 'failed' | 'absent', CraftFallbackReason> = {
+  gated: 'gated',
+  failed: 'failed',
+  absent: 'absent',
+}
+
+/**
+ * One delivery of a studio-craft job. The first one hands the job to the studio box and
+ * defers; every later one only asks how it is doing. The queue is never blocked: running,
+ * busy and unreachable all defer, and anything that cannot ship becomes a classic job.
+ */
+async function runCraft(
+  run: CraftRun,
+  resolved: ResolvedCraftProfile | null,
+  script: ReelScript,
+): Promise<JobResult> {
+  const { deps, item, progress, log, message, key, existing } = run
+  const client = deps.craft?.client
+  if (!client || !item.source)
+    throw new RenderJobError('invalid_input', 'craft job without a studio')
+  const jobId = containerJobId(key)
+  const submitted = existing.status === 'rendering'
+
+  if (existing.status === 'failed' && existing.error === 'stuck_timeout') {
+    // The reaper ran before this check-in: the attempt is over, so it is closed like a timeout.
+    log.warn('craft attempt was reaped as stuck, falling back to classic')
+    return craftFallback(run, 'timeout', undefined, true)
+  }
+  if (existing.status === 'failed' && existing.error?.startsWith('studio_')) {
+    log.warn(
+      { error: existing.error },
+      'craft attempt already failed, only the classic job is left',
+    )
+    return classicJob(message)
+  }
+
+  if (submitted) {
+    progress.holdRender = true
+    const startedAt = existing.startedAt?.getTime()
+    const now = deps.now?.() ?? Date.now()
+    if (startedAt !== undefined && now - startedAt > STUDIO_TIME_LIMIT_MS) {
+      return craftFallback(run, 'timeout', undefined, true)
+    }
+    let state: StudioState
+    try {
+      state = await client.state(jobId)
+    } catch (err) {
+      return craftWaitOrFallback(run, err, true)
+    }
+    log.info({ state: state.state }, 'studio job state')
+    if (state.state === 'running') return craftWaiting(run, STUDIO_CHECK_IN_DELAY_SECONDS)
+    if (state.state === 'done') return finishCraft(run, state, jobId)
+    return craftFallback(run, FALLBACK_STATE_REASON[state.state], state, true)
+  }
+
+  let profile = resolved
+  if (!profile) {
+    try {
+      profile = await deps.craft!.resolveProfile((await deps.craft!.settings()).craftProfileName)
+    } catch (err) {
+      log.warn(errorFields(err), 'craft profile did not resolve at submit')
+      return craftFallback(run, 'profile_unresolved', undefined, false)
+    }
+  }
+  const absent = missingPrompt(profile)
+  if (absent) {
+    log.warn({ prompt: absent }, 'craft prompt missing at submit')
+    return craftFallback(run, 'prompt_missing', undefined, false, [`prompt_missing:${absent}`])
+  }
+  const spentToday = await deps.store.studioSpentTodayUsd()
+  const cap = (await deps.craft!.settings()).studioDailySpendCapUsd
+  if (
+    studioCapExceeded({
+      spentTodayUsd: spentToday,
+      perReelUsd: profile.profile.budget.perReelUsd,
+      capUsd: cap,
+    })
+  ) {
+    log.warn(
+      { spentToday, perReelUsd: profile.profile.budget.perReelUsd, cap },
+      'spend cap at submit',
+    )
+    return craftFallback(run, 'spend_cap', undefined, false)
+  }
+  await deps.store.markRendering(key, true)
+  progress.holdRender = true
+  const broll = await fetchBroll(deps, item, script, log)
+  const job = buildStudioJob({
+    jobId,
+    item: { ...item, source: item.source },
+    resolved: profile,
+    broll,
+  })
+  log.info(
+    {
+      profile: `${profile.name}@${profile.version}`,
+      promptSet: job.promptSet,
+      images: job.images.length,
+      broll: job.broll.length,
+      perReelUsd: profile.profile.budget.perReelUsd,
+    },
+    'submitting craft job',
+  )
+  try {
+    await client.submit(job)
+  } catch (err) {
+    progress.holdRender = false
+    await releaseRenderForRetry(deps, key, log)
+    return craftWaitOrFallback(run, err, false)
+  }
+  return craftWaiting(run, STUDIO_CHECK_IN_DELAY_SECONDS)
+}
+
+function classicJob(message: JobMessage): DeferResult {
+  return {
+    action: 'defer',
+    delaySeconds: 0,
+    message: {
+      itemId: message.itemId,
+      pipeline: 'classic',
+      ...(message.priority ? { priority: true } : {}),
+    },
+  }
+}
+
+function craftWaiting(run: CraftRun, delaySeconds: number): DeferResult {
+  const deferrals = (run.message.deferrals ?? 0) + 1
+  return {
+    action: 'defer',
+    delaySeconds,
+    message: deferredMessage(run.message, { pipeline: CRAFT_PIPELINE }, deferrals),
+  }
+}
+
+/** Busy and unreachable wait, a refusal falls back; both give up for classic after the deferral cap. */
+async function craftWaitOrFallback(
+  run: CraftRun,
+  err: unknown,
+  submitted: boolean,
+): Promise<JobResult> {
+  if (!(err instanceof RenderJobError)) throw err
+  const { log, message } = run
+  const waits = isBusyCode(err.code) || err.code === 'container_unreachable'
+  if (!waits) {
+    log.warn({ code: err.code }, 'studio box refused the job')
+    return craftFallback(run, 'failed', undefined, submitted, [err.message])
+  }
+  if ((message.deferrals ?? 0) + 1 > BUSY_MAX_DEFERRALS) {
+    return craftFallback(
+      run,
+      isBusyCode(err.code) ? 'busy_timeout' : 'unreachable_timeout',
+      undefined,
+      submitted,
+    )
+  }
+  log.info({ code: err.code, submitted }, 'studio box not ready, deferring')
+  return craftWaiting(
+    run,
+    message.priority ? PRIORITY_BUSY_RETRY_DELAY_SECONDS : STUDIO_CHECK_IN_DELAY_SECONDS,
+  )
+}
+
+/** Records why the craft attempt did not ship, then queues the same item as classic, once. */
+async function craftFallback(
+  run: CraftRun,
+  reason: CraftFallbackReason,
+  state: StudioState | undefined,
+  onBox: boolean,
+  extraReasons: string[] = [],
+): Promise<JobResult> {
+  const { deps, log, key, message } = run
+  const reasons = [...(state?.reasons ?? []), ...extraReasons]
+  if (state?.report) await recordCraftSpend(deps, state.report, key, log)
+  else if (onBox) await recordEstimatedSpend(run, reason)
+  await deps.store.markFallback(
+    key,
+    `studio_${reason}`,
+    pipelineMeta(state?.report, { fallback: { reason, reasons } }),
+  )
+  if (onBox) await deps.craft?.client?.remove(containerJobId(key))
+  log.warn({ reason, reasons }, 'craft reel fell back to classic')
+  return classicJob(message)
+}
+
+/** The box took the job and gave no report: book the profile budget so the cap sees the attempt. */
+async function recordEstimatedSpend(run: CraftRun, reason: CraftFallbackReason): Promise<void> {
+  const { deps, log, key } = run
+  try {
+    const profile =
+      run.resolved ??
+      (await deps.craft!.resolveProfile((await deps.craft!.settings()).craftProfileName))
+    await deps.spend(
+      craftEstimateSpendRow({
+        perReelUsd: profile.profile.budget.perReelUsd,
+        renderKey: key,
+        profile: `${profile.name}@${profile.version}`,
+        reason,
+      }),
+    )
+    log.info({ reason, perReelUsd: profile.profile.budget.perReelUsd }, 'craft spend estimated')
+  } catch (err) {
+    log.warn(errorFields(err), 'craft spend estimate not recorded (non-fatal)')
+  }
+}
+
+async function finishCraft(run: CraftRun, state: StudioState, jobId: string): Promise<JobResult> {
+  const { deps, item, progress, log, key, deliveryAttempts } = run
+  const client = deps.craft!.client!
+  const report = state.report
+  if (!report?.video) return craftFallback(run, 'bad_report', state, true)
+  const { bytes } = report.video
+  if (bytes > MAX_VIDEO_BYTES) return craftFallback(run, 'too_large', state, true)
+
+  const videoKey = videoKeyFor(item.id, key)
+  const posterKey = posterKeyFor(item.id, key)
+  const customMetadata = { itemId: item.id, renderKey: key }
+  try {
+    const video = await client.download(jobId, 'video')
+    assertLength(video.contentLength, bytes)
+    await putStreamed(
+      deps.media,
+      videoKey,
+      video.body,
+      { expectedBytes: bytes, maxBytes: MAX_VIDEO_BYTES, contentType: 'video/mp4', customMetadata },
+      log,
+    )
+    const poster = await client.download(jobId, 'poster')
+    assertLength(poster.contentLength, report.poster?.bytes ?? null)
+    await putStreamed(
+      deps.media,
+      posterKey,
+      poster.body,
+      {
+        expectedBytes: report.poster?.bytes ?? null,
+        maxBytes: MAX_POSTER_BYTES,
+        contentType: 'image/jpeg',
+        customMetadata,
+      },
+      log,
+    )
+  } catch (err) {
+    if (err instanceof RenderJobError && err.code === 'too_large') {
+      return craftFallback(run, 'too_large', state, true)
+    }
+    if (err instanceof RenderJobError && err.code === 'bad_container_response') {
+      return craftFallback(run, 'bad_report', state, true)
+    }
+    throw err
+  }
+  log.info({ videoKey, posterKey, bytes }, 'uploaded to r2')
+
+  await deps.store.markDone(key, {
+    videoKey,
+    posterKey,
+    bytes,
+    videoDurationMs: Math.round(report.video.durationSec * 1000),
+    renderMs: report.stages.reduce((total, stage) => total + stage.ms, 0),
+    credits: craftCredits(report),
+    box: 'studio',
+    pipeline: CRAFT_PIPELINE,
+    pipelineMeta: pipelineMeta(report),
+  })
+  await client.remove(jobId)
+  await recordCraftSpend(deps, report, key, log)
+  await finishItem(
+    deps,
+    item.id,
+    progress,
+    { pipeline: CRAFT_PIPELINE, profile: report.profile, kitVersion: report.kitVersion },
+    log,
+    deliveryAttempts,
+  )
+  log.info(
+    {
+      durationSec: report.video.durationSec,
+      bytes,
+      costUsd: report.totalUsd,
+      fallbackScenes: report.fallbacks.length,
+    },
+    'craft render job done',
+  )
+  return { action: 'ack' }
+}
+
+async function recordCraftSpend(
+  deps: ConsumerDeps,
+  report: StudioReport,
+  key: string,
+  log: Logger,
+): Promise<void> {
+  for (const row of craftSpendRows(report, key)) {
+    try {
+      await deps.spend(row)
+    } catch (err) {
+      log.warn(errorFields(err), 'craft spend not recorded (non-fatal)')
+    }
   }
 }
 
@@ -658,7 +1179,7 @@ async function handleFailure(
   log: Logger,
 ): Promise<JobResult> {
   if (!decision.terminal) {
-    await releaseRenderForRetry(deps, progress.renderKey, log)
+    if (!progress.holdRender) await releaseRenderForRetry(deps, progress.renderKey, log)
     log.warn({ delaySeconds: decision.retryDelaySeconds }, 'scheduling retry')
     return { action: 'retry', delaySeconds: decision.retryDelaySeconds }
   }

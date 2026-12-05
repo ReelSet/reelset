@@ -34,6 +34,7 @@ function setup(overrides: Partial<MaintenanceStore> = {}, listPage?: unknown) {
       track('clear', ids)
     },
     renderCountsSince: async () => ({ total: 0, failed: 0 }),
+    craftAttemptsSince: async () => [],
     deadLetteredSince: async () => 0,
     renderedForUpgrade: async () => [],
     existingRenderKeys: async () => new Set(),
@@ -87,6 +88,21 @@ describe('maintenance', () => {
     const { deps, calls } = setup()
     expect(await failStuck(deps, now, silentLog)).toBe(1)
     expect((calls.stuck![0] as Date).toISOString()).toBe('2026-11-09T11:00:00.000Z')
+  })
+
+  it('gives craft renders the 40 minute studio limit and classic renders 60', async () => {
+    const cutoffs: Date[] = []
+    const { deps } = setup({
+      failStuckRenders: async (cutoff, studioCutoff) => {
+        cutoffs.push(cutoff, studioCutoff!)
+        return []
+      },
+    })
+    await failStuck(deps, now, silentLog)
+    expect(cutoffs.map((c) => c.toISOString())).toEqual([
+      '2026-11-09T11:00:00.000Z',
+      '2026-11-09T11:20:00.000Z',
+    ])
   })
 
   it('deletes orphaned objects and resets the scan cursor when the listing ends', async () => {
@@ -216,6 +232,38 @@ describe('template upgrade sweep', () => {
     expect(sent[0]!.slice(0, 3)).toEqual(hidden.map((c) => c.id))
   })
 
+  it('skips items whose latest done render is not classic, so craft reels never re-render', async () => {
+    const craftIds = new Set(candidates.slice(0, 3).map((c) => c.id))
+    const mixed = candidates.map((c, i) => ({
+      ...c,
+      latestPipeline: craftIds.has(c.id) ? 'studio-craft' : i % 2 ? 'classic' : null,
+    }))
+    const { deps, sent } = withUpgrade({ renderedForUpgrade: async () => mixed })
+    await upgradeTemplates(deps, silentLog)
+    expect(sent[0]!.some((id) => craftIds.has(id))).toBe(false)
+    expect(sent[0]).toEqual(
+      candidates
+        .filter((c) => !craftIds.has(c.id))
+        .slice(0, UPGRADE_BATCH_SIZE)
+        .map((c) => c.id),
+    )
+  })
+
+  it('queues nothing when every candidate is a craft reel', async () => {
+    const craft = candidates.map((c) => ({ ...c, latestPipeline: 'studio-craft' }))
+    const { deps, sent } = withUpgrade({ renderedForUpgrade: async () => craft })
+    expect(await upgradeTemplates(deps, silentLog)).toBe(0)
+    expect(sent).toEqual([])
+  })
+
+  it('sends plain item ids, so a pipeline setting change decides nothing here', async () => {
+    const sentBodies: unknown[] = []
+    const { deps } = withUpgrade()
+    deps.upgrade = { voice: 'v', send: async (ids) => void sentBodies.push(...ids) }
+    await upgradeTemplates(deps, silentLog)
+    expect(sentBodies.every((b) => typeof b === 'string')).toBe(true)
+  })
+
   it('skips items that already have a render row for the current key', async () => {
     const done = new Set([await keyOf(candidates[0]!), await keyOf(candidates[1]!)])
     const { deps, sent } = withUpgrade({
@@ -259,5 +307,33 @@ describe('template upgrade sweep', () => {
     expect(busy.sent.concat(current.sent)).toEqual([])
     const { deps } = setup({ renderedForUpgrade: async () => candidates })
     expect(await upgradeTemplates(deps, silentLog)).toBe(0)
+  })
+})
+
+describe('studio alerts in maintenance', () => {
+  const failed = {
+    status: 'failed' as const,
+    error: 'studio_failed',
+    pipeline: 'studio-craft',
+    meta: { fallback: { reason: 'failed', reasons: [] } },
+  }
+
+  it('runs the studio rate checks as part of maintenance', async () => {
+    const { deps, alerts } = setup({ craftAttemptsSince: async () => [failed, failed, failed] })
+    await runMaintenance(deps)
+    expect(alerts.map((a) => a.key)).toEqual(
+      expect.arrayContaining(['studio_failure_rate_high', 'studio_fallback_rate_high']),
+    )
+  })
+
+  it('does not let a failing studio query stop the classic alerts', async () => {
+    const { deps, alerts } = setup({
+      craftAttemptsSince: async () => {
+        throw new Error('db down')
+      },
+      renderCountsSince: async () => ({ total: 5, failed: 5 }),
+    })
+    await runMaintenance(deps)
+    expect(alerts.map((a) => a.key)).toEqual(['render_failure_rate_high'])
   })
 })

@@ -12,6 +12,7 @@ import {
   type Source,
 } from '@reelset/core'
 import {
+  CRAFT_ATTEMPT_ROW_LIMIT,
   MAX_RETRIES,
   ORPHAN_CURSOR_SETTING_KEY,
   UPGRADE_MAX_ATTEMPTS,
@@ -21,6 +22,7 @@ import { RETRYABLE_FAILURE_CODES } from './errors'
 import { buildFacts, type ItemFacts } from './facts'
 import { parseDemo, type ItemDemo } from './demo'
 import { primarySource, sourceLabel } from './plan'
+import type { CraftAttemptRow } from './alerts'
 import type { BoxSampleStore } from './box-health'
 import { endSources } from './end-sources'
 
@@ -46,7 +48,13 @@ export type RenderRow = {
   status: RenderStatus
   videoKey: string | null
   posterKey: string | null
+  /** Set by markRendering; craft check-ins leave it alone, so it is when the job went to the box. */
+  startedAt?: Date | null
+  error?: string | null
 }
+
+/** Newest done render of an item; a null pipeline is a classic render. */
+export type LatestRender = { pipeline: string | null }
 
 export type RenderDone = {
   videoKey: string
@@ -58,11 +66,19 @@ export type RenderDone = {
   credits?: unknown[]
   box?: string
   director?: DirectorMeta
+  /** Only for non-classic versions; classic rows never write these columns. */
+  pipeline?: string
+  pipelineMeta?: Record<string, unknown>
 }
 
 export interface RenderStore {
   loadItem(itemId: string): Promise<ItemForRender | null>
-  ensureRender(itemId: string, renderKey: string, templateVersion?: number): Promise<RenderRow>
+  ensureRender(
+    itemId: string,
+    renderKey: string,
+    templateVersion?: number,
+    pipeline?: string,
+  ): Promise<RenderRow>
   /** `countAttempt` false for a redelivery that only checks on a render the box is still doing. */
   markRendering(renderKey: string, countAttempt?: boolean): Promise<void>
   markDone(renderKey: string, done: RenderDone): Promise<void>
@@ -70,6 +86,11 @@ export interface RenderStore {
   markRetryPending(renderKey: string): Promise<void>
   /** Whether another item with a queue-jump flag is waiting for its render. */
   hasWaitingPriority(exceptItemId: string, since: Date): Promise<boolean>
+  latestDoneRender(itemId: string): Promise<LatestRender | null>
+  /** Estimated studio-craft LLM spend since 00:00 UTC, from the spend rows the worker wrote. */
+  studioSpentTodayUsd(): Promise<number>
+  /** A craft attempt that did not ship: failed, with the reasons for the classic fallback. */
+  markFallback(renderKey: string, error: string, meta: Record<string, unknown>): Promise<void>
 }
 
 export type StuckRender = { renderId: string; itemId: string }
@@ -88,14 +109,19 @@ export type UpgradeCandidate = {
   score: number
   publishedAt: Date
   bestTemplate: number
+  /** Pipeline of the newest done render: null or 'classic' is upgradeable, anything else is not. */
+  latestPipeline?: string | null
 }
 
 export interface MaintenanceStore {
-  failStuckRenders(cutoff: Date): Promise<StuckRender[]>
+  /** `studioCutoff` applies to craft renders, which have their own, shorter limit. */
+  failStuckRenders(cutoff: Date, studioCutoff?: Date): Promise<StuckRender[]>
   doneKeys(keys: readonly string[]): Promise<Set<string>>
   expiredRenders(cutoff: Date, limit: number): Promise<ExpiredRender[]>
   clearRenderKeys(ids: readonly string[]): Promise<void>
   renderCountsSince(since: Date): Promise<{ total: number; failed: number }>
+  /** Craft renders that ended, plus classic ones the router sent away from craft, since `since`. */
+  craftAttemptsSince(since: Date): Promise<CraftAttemptRow[]>
   deadLetteredSince(since: Date): Promise<number>
   renderedForUpgrade(limit: number): Promise<UpgradeCandidate[]>
   existingRenderKeys(keys: readonly string[]): Promise<Set<string>>
@@ -176,23 +202,31 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
       }
     },
 
-    async ensureRender(itemId, renderKey, templateVersion) {
+    async ensureRender(itemId, renderKey, templateVersion, pipeline) {
       await db
         .insertInto('render')
         .values({
           item_id: itemId,
           render_key: renderKey,
           template_version: templateVersion ?? null,
+          ...(pipeline && pipeline !== 'classic' ? { pipeline } : {}),
         })
         .onConflict((oc) => oc.column('render_key').doNothing())
         .execute()
       const row = await db
         .selectFrom('render')
-        .select(['id', 'status', 'video_key', 'poster_key'])
+        .select(['id', 'status', 'video_key', 'poster_key', 'started_at', 'error'])
         .where('render_key', '=', renderKey)
         .executeTakeFirstOrThrow()
       log.debug({ itemId, renderKey, renderStatus: row.status }, 'render row ensured')
-      return { id: row.id, status: row.status, videoKey: row.video_key, posterKey: row.poster_key }
+      return {
+        id: row.id,
+        status: row.status,
+        videoKey: row.video_key,
+        posterKey: row.poster_key,
+        startedAt: row.started_at ? new Date(row.started_at) : null,
+        error: row.error,
+      }
     },
 
     async markRendering(renderKey, countAttempt = true) {
@@ -224,11 +258,52 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
           credits: done.credits?.length ? JSON.stringify(done.credits) : null,
           box: done.box ?? null,
           director: done.director ? JSON.stringify(done.director) : null,
+          ...(done.pipeline ? { pipeline: done.pipeline } : {}),
+          ...(done.pipelineMeta ? { pipeline_meta: JSON.stringify(done.pipelineMeta) } : {}),
           error: null,
           finished_at: sql`now()`,
         })
         .where('render_key', '=', renderKey)
         .execute()
+    },
+
+    async markFallback(renderKey, error, meta) {
+      await db
+        .updateTable('render')
+        .set({
+          status: 'failed',
+          error,
+          pipeline_meta: JSON.stringify(meta),
+          finished_at: sql`now()`,
+        })
+        .where('render_key', '=', renderKey)
+        .where('status', '!=', 'done')
+        .execute()
+    },
+
+    async latestDoneRender(itemId) {
+      const row = await db
+        .selectFrom('render')
+        .select('pipeline')
+        .where('item_id', '=', itemId)
+        .where('status', '=', 'done')
+        .where('video_key', 'is not', null)
+        .orderBy(sql`finished_at desc nulls last`)
+        .orderBy('created_at', 'desc')
+        .limit(1)
+        .executeTakeFirst()
+      return row ? { pipeline: row.pipeline } : null
+    },
+
+    async studioSpentTodayUsd() {
+      const row = await db
+        .selectFrom('spend_ledger')
+        .select(sql<string>`coalesce(sum(cost_usd), 0)`.as('total'))
+        .where('day', '=', sql<Date>`(now() at time zone 'utc')::date`)
+        .where('category', '=', 'llm')
+        .where(sql<boolean>`meta ->> 'pipeline' = 'studio-craft'`)
+        .executeTakeFirst()
+      return Number(row?.total ?? 0)
     },
 
     async markRetryPending(renderKey) {
@@ -277,13 +352,15 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
 
 export function createMaintenanceStore(db: Database, log: Logger): MaintenanceStore {
   return {
-    async failStuckRenders(cutoff) {
+    async failStuckRenders(cutoff, studioCutoff = cutoff) {
       return db.transaction().execute(async (trx) => {
         const failed = await trx
           .updateTable('render')
           .set({ status: 'failed', error: 'stuck_timeout', finished_at: sql`now()` })
           .where('status', '=', 'rendering')
-          .where('started_at', '<', cutoff)
+          .where(
+            sql<boolean>`started_at < case when coalesce(pipeline, 'classic') = 'classic' then ${cutoff}::timestamptz else ${studioCutoff}::timestamptz end`,
+          )
           .returning(['id', 'item_id'])
           .execute()
         const itemIds = [...new Set(failed.map((r) => r.item_id))]
@@ -359,9 +436,31 @@ export function createMaintenanceStore(db: Database, log: Logger): MaintenanceSt
           sql<string>`count(*) filter (where status = 'failed')`.as('failed'),
         ])
         .where('status', 'in', ['done', 'failed'])
+        // A craft attempt that fell back to classic is handled, not a failed reel.
+        .where(sql<boolean>`left(coalesce(error, ''), 7) <> 'studio_'`)
         .where('finished_at', '>=', since)
         .executeTakeFirstOrThrow()
       return { total: Number(row.total), failed: Number(row.failed) }
+    },
+
+    async craftAttemptsSince(since) {
+      const rows = await db
+        .selectFrom('render')
+        .select(['status', 'error', 'pipeline', 'pipeline_meta'])
+        .where('status', 'in', ['done', 'failed'])
+        .where('finished_at', '>=', since)
+        .where(
+          sql<boolean>`(pipeline = 'studio-craft' or pipeline_meta ->> 'fellBackFrom' = 'studio-craft')`,
+        )
+        .orderBy('finished_at', 'desc')
+        .limit(CRAFT_ATTEMPT_ROW_LIMIT)
+        .execute()
+      return rows.map((r) => ({
+        status: r.status === 'done' ? 'done' : 'failed',
+        error: r.error,
+        pipeline: r.pipeline,
+        meta: r.pipeline_meta,
+      }))
     },
 
     async deadLetteredSince(since) {
@@ -389,6 +488,11 @@ export function createMaintenanceStore(db: Database, log: Logger): MaintenanceSt
             select max(r.template_version) from render r
             where r.item_id = item.id and r.status = 'done' and r.video_key is not null
           ), 0)`.as('best_template'),
+          sql<string | null>`(
+            select r.pipeline from render r
+            where r.item_id = item.id and r.status = 'done' and r.video_key is not null
+            order by r.finished_at desc nulls last, r.created_at desc limit 1
+          )`.as('latest_pipeline'),
         ])
         .where('status', '=', 'rendered')
         .where('content_hash', 'is not', null)
@@ -416,6 +520,7 @@ export function createMaintenanceStore(db: Database, log: Logger): MaintenanceSt
                 score: Number(r.score),
                 publishedAt: new Date(r.published_at),
                 bestTemplate: Number(r.best_template),
+                latestPipeline: r.latest_pipeline,
               },
             ]
           : [],

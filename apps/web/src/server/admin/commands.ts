@@ -14,6 +14,7 @@ import {
 } from '@reelset/core'
 import { DISCARD_META_KEY, RENDER_RETRY_STAGE, type RetryStage } from '@/lib/admin/retry'
 import { parseSettingInput, settingFields } from '@/lib/admin/settings-form'
+import { isCraftSettingName, saveCraftSetting } from '@/server/admin/craft'
 
 export type CommandResult = { ok: true; message: string } | { ok: false; message: string }
 
@@ -161,6 +162,7 @@ export async function saveSetting(
 ): Promise<CommandResult> {
   const field = settingFields().find((f) => f.name === input.name)
   if (!field) return { ok: false, message: 'Unknown setting' }
+  if (isCraftSettingName(field.name)) return saveCraftSetting(db, input, log)
   const l = log.child({ fn: 'saveSetting', key: field.def.key })
 
   const parsed = parseSettingInput(field, input.raw)

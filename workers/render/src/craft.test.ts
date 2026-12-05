@@ -1,0 +1,313 @@
+import { describe, expect, it } from 'vitest'
+import {
+  assertJobComplete,
+  jobStateSchema,
+  reportSchema,
+  studioCraftJobSchema,
+} from '../../../services/studio/contract/job'
+import { parseJobPayload } from '../../../services/studio/api/payload'
+import { PROMPT_CATALOG } from '../../../services/studio/pipeline/prompts'
+import {
+  buildStudioJob,
+  craftCredits,
+  craftSpendRows,
+  evidenceText,
+  jobBroll,
+  jobImages,
+  missingPrompt,
+  pipelineMeta,
+  studioReportSchema,
+  studioStateSchema,
+} from './craft'
+import {
+  PROMPT_SENTINEL,
+  doneState,
+  fixtureWorld,
+  makeReport,
+  makeResolved,
+  resolveFromWorld,
+} from './craft-testing'
+import { makeItem } from './testing'
+
+const brollPick = (id: number, over: object = {}) => ({
+  url: `https://videos.pexels.com/video-files/${id}/a.mp4`,
+  id,
+  beat: 0,
+  seconds: 6,
+  creator: 'Ana Lee',
+  creatorUrl: 'https://www.pexels.com/@ana',
+  pageUrl: `https://www.pexels.com/video/clip-${id}/`,
+  ...over,
+})
+
+describe('the worker payload matches the box contract', () => {
+  const item = makeItem({
+    images: [
+      { url: 'https://img.example/og.png', kind: 'og', alt: 'Cover', width: 1200, height: 630 },
+      { url: 'https://img.example/fig.png', kind: 'figure', caption: 'Fig 1', role: 'figure' },
+    ],
+    facts: {
+      repo: {
+        owner: 'acme',
+        name: 'widget',
+        description: 'A cache',
+        stars: 1200,
+        topics: ['rust'],
+      },
+      hn: { points: 300, comments: 80, topComment: 'Nice.' },
+    },
+  })
+
+  it('parses with the strict job schema, models complete', () => {
+    const job = buildStudioJob({
+      jobId: 'r' + 'a'.repeat(40),
+      item: { ...item, source: 'github' },
+      resolved: makeResolved(),
+      broll: [brollPick(1), brollPick(2)],
+    })
+    const parsed = studioCraftJobSchema.parse(job)
+    assertJobComplete(parsed)
+    expect(parsed.broll.map((b) => b.id)).toEqual(['1', '2'])
+    expect(parsed.images).toHaveLength(2)
+    expect(parsed.promptSet).toBe('b'.repeat(64))
+  })
+
+  it('parses with optional prompt slots pinned and no evidence or images', () => {
+    const resolved = makeResolved()
+    resolved.profile.prompts.reelContext = 'craft.reelContext@1'
+    resolved.prompts.reelContext = { ...resolved.prompts.system, name: 'craft.reelContext' }
+    const bare = makeItem({ images: [], facts: {} })
+    const job = buildStudioJob({
+      jobId: 'rabc',
+      item: { ...bare, source: 'news' },
+      resolved,
+      broll: [],
+    })
+    expect('evidence' in job).toBe(false)
+    expect(studioCraftJobSchema.parse(job).prompts.reelContext?.name).toBe('craft.reelContext')
+  })
+
+  it('parses a sample done report and state with both the contract and the worker schemas', () => {
+    const report = makeReport()
+    const full = { jobId: 'rabc', itemId: 'i', pipeline: 'studio-craft' as const, ...report }
+    expect(reportSchema.safeParse(full).success).toBe(true)
+    expect(studioReportSchema.safeParse(full).success).toBe(true)
+    for (const state of [
+      { state: 'running' },
+      { state: 'absent' },
+      { state: 'done', report: full },
+      { state: 'gated', reasons: ['claims-match-facts'], report: full },
+      { state: 'failed', reasons: ['budget'] },
+    ]) {
+      expect(jobStateSchema.safeParse(state).success).toBe(true)
+      expect(studioStateSchema.safeParse(state).success).toBe(true)
+    }
+    expect(jobStateSchema.safeParse({ state: 'done', report: { ...full, extra: 1 } }).success).toBe(
+      false,
+    )
+  })
+
+  it('drops report fields the worker does not read, so none can reach the database', () => {
+    const parsed = studioStateSchema.parse({
+      state: 'done',
+      report: { ...makeReport(), scriptText: PROMPT_SENTINEL },
+    })
+    expect(JSON.stringify(parsed)).not.toContain(PROMPT_SENTINEL)
+    expect(JSON.stringify(pipelineMeta(parsed.report))).not.toContain(PROMPT_SENTINEL)
+  })
+})
+
+describe('the box accepts what the worker builds', () => {
+  const buildFrom = async (
+    mutate: (rows: Awaited<ReturnType<typeof fixtureWorld>>) => void = () => {},
+  ) => {
+    const world = await fixtureWorld()
+    mutate(world)
+    const resolved = await resolveFromWorld(world)
+    const item = makeItem({
+      images: [
+        { url: 'https://img.example/og.png', kind: 'og', alt: 'Cover', width: 1200, height: 630 },
+      ],
+      facts: { repo: { owner: 'acme', name: 'widget', description: 'A cache', stars: 1200 } },
+    })
+    const job = buildStudioJob({
+      jobId: 'r' + 'a'.repeat(40),
+      item: { ...item, source: 'github' },
+      resolved,
+      broll: [brollPick(1), brollPick(2)],
+    })
+    return { job, resolved }
+  }
+
+  it('passes the full box validator when built from database rows, as sent over the wire', async () => {
+    const { job, resolved } = await buildFrom()
+    const out = parseJobPayload(JSON.parse(JSON.stringify(job)))
+    expect(out.ok ? [] : out.issues).toEqual([])
+    expect(job.profileRef).toBe('craft-ds@1')
+    expect(job.promptSet).toBe(resolved.promptSetHash)
+    expect(Object.keys(job.scriptPrompts).sort()).toEqual(Object.keys(PROMPT_CATALOG).sort())
+    expect(job.scriptPrompts['studio.plan.tail']).toMatchObject({ version: 2 })
+  })
+
+  it('moves the prompt-set hash when a script row gets a new version', async () => {
+    const before = await buildFrom()
+    const after = await buildFrom(async (world) => {
+      const row = world.scriptPrompts[0]!
+      const content = 'a newer text'
+      const { sha256Hex } = await import('@reelset/core')
+      Object.assign(row, { version: 3, content, sha256: await sha256Hex(content) })
+    })
+    expect(after.job.promptSet).not.toBe(before.job.promptSet)
+  })
+
+  it('stays valid with an alt text past the box limit and with a hostile title', async () => {
+    const world = await fixtureWorld()
+    const resolved = await resolveFromWorld(world)
+    const item = makeItem({
+      title: 'T'.repeat(900),
+      images: [{ url: 'https://img.example/og.png', kind: 'og', alt: 'x'.repeat(2000) }],
+    })
+    const job = buildStudioJob({
+      jobId: 'rabc',
+      item: { ...item, source: 'news' },
+      resolved,
+      broll: [],
+    })
+    const out = parseJobPayload(JSON.parse(JSON.stringify(job)))
+    expect(out.ok ? [] : out.issues).toEqual([])
+  })
+
+  it('is rejected by the box when a script row is missing, and by the worker before that', async () => {
+    const { job, resolved } = await buildFrom((world) => {
+      world.scriptPrompts = world.scriptPrompts.filter((r) => r['name'] !== 'studio.plan.task')
+    })
+    const out = parseJobPayload(JSON.parse(JSON.stringify(job)))
+    expect(out.ok ? [] : out.issues).toContain('scriptPrompts: studio.plan.task is missing')
+    expect(missingPrompt(resolved)).toBe('studio.plan.task')
+  })
+})
+
+describe('missingPrompt', () => {
+  it('is null for a complete profile', () => {
+    expect(missingPrompt(makeResolved())).toBeNull()
+  })
+
+  it('names the first script row the catalog needs and the resolved set lacks', () => {
+    const resolved = makeResolved()
+    delete resolved.scriptPrompts['studio.hook.task']
+    expect(missingPrompt(resolved)).toBe('studio.hook.task')
+  })
+
+  it('names an author slot the profile did not pin, which the box refuses', () => {
+    const resolved = makeResolved()
+    delete resolved.prompts.reelContext
+    expect(missingPrompt(resolved)).toBe('reelContext')
+  })
+})
+
+describe('payload parts', () => {
+  it('keeps Pexels picks once each, https only, at most 20, with their credits', () => {
+    const picks = [
+      brollPick(1),
+      brollPick(1),
+      brollPick(2, { url: 'http://videos.pexels.com/x.mp4' }),
+      brollPick(3, { creatorUrl: '' }),
+      ...Array.from({ length: 30 }, (_, i) => brollPick(100 + i)),
+    ]
+    const out = jobBroll(picks)
+    expect(out.map((b) => b.id).slice(0, 2)).toEqual(['1', '100'])
+    expect(out).toHaveLength(20)
+    expect(out[0]).toEqual({
+      id: '1',
+      url: 'https://videos.pexels.com/video-files/1/a.mp4',
+      creator: 'Ana Lee',
+      creatorUrl: 'https://www.pexels.com/@ana',
+      pageUrl: 'https://www.pexels.com/video/clip-1/',
+      duration: 6,
+    })
+  })
+
+  it('sends item images without the classic-only fields and drops junk and http', () => {
+    const out = jobImages({
+      images: [
+        {
+          url: 'https://a.example/1.png',
+          kind: 'og',
+          caption: 'x',
+          text: 'y',
+          focus: { x: 0, y: 0 },
+        },
+        { url: 'https://a.example/2.png', kind: 'thumbnail', role: 'junk' },
+        { url: 'http://a.example/3.png', kind: 'og' },
+      ],
+    })
+    expect(out).toEqual([{ url: 'https://a.example/1.png' }])
+  })
+
+  it('writes evidence as plain lines and nothing for an item without facts', () => {
+    expect(evidenceText({})).toBeUndefined()
+    const text = evidenceText({
+      paper: { authors: ['A', 'B'], abstract: 'We show X.' },
+      youtube: { channel: 'Chan', views: 10, duration: '12:00' },
+    })!
+    expect(text).toContain('Paper authors: A, B')
+    expect(text).toContain('Abstract: We show X.')
+    expect(text).toContain('YouTube video by Chan, 10 views, 12:00')
+  })
+})
+
+describe('report to rows', () => {
+  it('turns every llm entry into a spend row and skips entries with no calls', () => {
+    const report = makeReport()
+    report.llm.push({ ...report.llm[0]!, role: 'reviewer', calls: 0, costUsd: 0 })
+    const rows = craftSpendRows(report, 'key1')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toEqual({
+      category: 'llm',
+      units: 16_000,
+      costUsd: 0.0042,
+      meta: expect.objectContaining({
+        role: 'planner',
+        model: 'deepseek-flash',
+        profile: 'craft-ds@1',
+        promptSet: 'b'.repeat(64),
+        pipeline: 'studio-craft',
+        renderKey: 'key1',
+      }),
+    })
+  })
+
+  it('keeps the credits of used clips once each and flags them for the craft caption', () => {
+    const report = makeReport()
+    report.pexelsCredits.push({ ...report.pexelsCredits[0]! })
+    const credits = craftCredits(report)
+    expect(credits).toHaveLength(2)
+    expect(credits.every((c) => c.craft === true && c.kind === 'stock')).toBe(true)
+  })
+
+  it('writes meta with names, versions, hashes and numbers only', () => {
+    const state = doneState({
+      gateReasons: ['x'.repeat(400)],
+      fallbacks: [{ sceneId: 's3', reason: 'lint' }],
+    })
+    const meta = pipelineMeta(state.report, {
+      fallback: { reason: 'gated', reasons: ['claims-match-facts'] },
+    })
+    expect(meta).toMatchObject({
+      pipeline: 'studio-craft',
+      profile: 'craft-ds@1',
+      kitVersion: 1,
+      fallbacks: [{ sceneId: 's3', reason: 'lint' }],
+      fallback: { reason: 'gated', reasons: ['claims-match-facts'] },
+    })
+    expect((meta.gateReasons as string[])[0]!.length).toBeLessThanOrEqual(300)
+    expect(Object.keys(meta)).not.toContain('prompts_text')
+  })
+
+  it('has no report to describe for a fallback taken before anything ran', () => {
+    expect(pipelineMeta(undefined, { fallback: { reason: 'busy_timeout' } })).toEqual({
+      pipeline: 'studio-craft',
+      fallback: { reason: 'busy_timeout' },
+    })
+  })
+})

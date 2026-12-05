@@ -5,6 +5,7 @@ import { suggestRetryStage } from '@/lib/admin/retry-stage'
 import type { ItemDrawerData, ScriptView } from '@/lib/admin/drawer-types'
 import { mediaUrl } from '@/lib/media'
 import { livePostPermalink } from '@/server/admin/instagram'
+import { renderVersionOptions, toRenderPipelineView } from '@/server/admin/craft'
 import { itemDetail, type ItemDetail } from '@/server/admin/pipeline-queries'
 
 type SpendMeta = { provider?: string; model?: string } | null
@@ -73,7 +74,9 @@ export function toItemDrawerData(detail: ItemDetail, ctx: Context): ItemDrawerDa
       videoDurationMs: r.video_duration_ms,
       bytes: r.bytes,
       hasVideo: Boolean(r.video_key),
+      pipeline: toRenderPipelineView(r.pipeline, r.pipeline_meta),
     })),
+    renderVersions: renderVersionOptions(),
     video: done?.video_key
       ? {
           url: mediaUrl(ctx.mediaBase, done.video_key) ?? '',

@@ -89,6 +89,46 @@ describe('toItemDrawerData', () => {
     expect(json).not.toContain('"meta"')
   })
 
+  it('shows classic for a render without a pipeline and offers the registry versions', () => {
+    expect(data.renders[0]?.pipeline).toMatchObject({ pipeline: 'classic', profile: null })
+    expect(data.renderVersions.map((v) => v.id)).toEqual(['classic', 'studio-craft'])
+  })
+
+  it('shows a craft render version, profile, fallback reasons and Pexels credits', () => {
+    const craft = {
+      ...detail,
+      renders: [
+        {
+          ...(detail.renders[0] as object),
+          pipeline: 'studio-craft',
+          pipeline_meta: {
+            profile: 'craft-ds@1',
+            kitVersion: 1,
+            fallbacks: [{ sceneId: 's2', reason: 'honesty lint' }],
+            pexelsCredits: [
+              {
+                creator: 'Ada',
+                creatorUrl: 'https://www.pexels.com/@ada',
+                pageUrl: 'https://www.pexels.com/video/1',
+              },
+            ],
+          },
+        },
+      ],
+    } as unknown as Detail
+    const out = toItemDrawerData(craft, {
+      mediaBase: 'https://media.test/',
+      permalink: null,
+      now: new Date('2026-01-02T00:00:00Z'),
+    })
+    expect(out.renders[0]?.pipeline).toMatchObject({
+      pipeline: 'studio-craft',
+      profile: 'craft-ds@1',
+      fallbacks: [{ sceneId: 's2', reason: 'honesty lint' }],
+    })
+    expect(out.renders[0]?.pipeline.pexelsCredits).toHaveLength(1)
+  })
+
   it('has no gate block for an item the gate never judged', () => {
     expect(data.gate).toBeNull()
   })

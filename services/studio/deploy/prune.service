@@ -1,0 +1,8 @@
+[Unit]
+Description=Prune stale studio job dirs and unused container images
+
+[Service]
+Type=oneshot
+ExecStart=/opt/studio/app/deploy/prune.sh
+Nice=19
+IOSchedulingClass=idle

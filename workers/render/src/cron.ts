@@ -7,6 +7,7 @@ import {
   type Database,
   type Logger,
 } from '@reelset/core'
+import { checkStudioAlerts } from './alerts'
 import {
   BOX_SAMPLE_RETENTION_DAYS,
   DEAD_LETTER_WINDOW_MS,
@@ -14,6 +15,7 @@ import {
   ORPHAN_SCAN_PAGE_SIZE,
   RETENTION_BATCH_SIZE,
   STUCK_RENDER_MINUTES,
+  STUDIO_TIME_LIMIT_MINUTES,
   TEMPLATE_VERSION,
   UPGRADE_BATCH_SIZE,
   UPGRADE_CANDIDATE_LIMIT,
@@ -60,11 +62,17 @@ export async function runMaintenance(deps: MaintenanceDeps): Promise<void> {
   await step('box_samples', log, () => pruneBoxSamples(deps, now, log))
   await step('upgrade', log, () => upgradeTemplates(deps, log, now))
   await step('alerts', log, () => checkAlerts(deps, now, log))
+  await step('studio_alerts', log, () =>
+    checkStudioAlerts({ store: deps.store, alert: deps.alert, log, now }),
+  )
   log.info('maintenance finished')
 }
 
 export async function failStuck(deps: MaintenanceDeps, now: Date, log: Logger): Promise<number> {
-  const stuck = await deps.store.failStuckRenders(stuckCutoff(now, STUCK_RENDER_MINUTES))
+  const stuck = await deps.store.failStuckRenders(
+    stuckCutoff(now, STUCK_RENDER_MINUTES),
+    stuckCutoff(now, STUDIO_TIME_LIMIT_MINUTES),
+  )
   if (stuck.length > 0) {
     log.warn({ count: stuck.length, itemIds: stuck.map((s) => s.itemId) }, 'failed stuck renders')
   }
@@ -157,11 +165,11 @@ export async function upgradeTemplates(
   ])
   const recent = sentBefore.filter((s) => now.getTime() - s.at < UPGRADE_PENDING_TTL_MS)
   const minTemplate = await deps.store.feedMinTemplate()
-  const candidates = prioritizeUpgrades(
-    await deps.store.renderedForUpgrade(UPGRADE_CANDIDATE_LIMIT),
-    minTemplate,
-    now,
+  // A craft reel has no classic key: left in, every craft item would re-render on each sweep.
+  const upgradeable = (await deps.store.renderedForUpgrade(UPGRADE_CANDIDATE_LIMIT)).filter(
+    (c) => !c.latestPipeline || c.latestPipeline === 'classic',
   )
+  const candidates = prioritizeUpgrades(upgradeable, minTemplate, now)
   const keyed = await Promise.all(
     candidates.map(async (c) => ({
       id: c.id,

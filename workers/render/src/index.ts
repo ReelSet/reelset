@@ -6,6 +6,7 @@ import {
   getSetting,
   loadDirectorConfig,
   recordSpend,
+  resolveCraftProfile,
   SETTINGS,
   sendAlert,
   transitionItem,
@@ -18,6 +19,7 @@ import { sampleBoxes } from './box-health'
 import { DEFAULT_MEDIA_BASE_URL } from './constants'
 import { processRenderJob, type JobResult } from './consumer'
 import { pickBroll } from './pexels'
+import { createStudioClient, studioConfigured } from './studio-client'
 import type { Env } from './env'
 import { handleParsePaper } from './paper-route'
 import { IG_RUN_QUEUE, handleIgRoute, matchIgRoute, type IgRunMessage } from './instagram/routes'
@@ -160,6 +162,15 @@ export default {
         spend: (input: Parameters<typeof recordSpend>[1]) => recordSpend(db, input, log),
         ...tts,
         director: () => loadDirectorConfig(db, log),
+        craft: {
+          client: studioConfigured(env) ? createStudioClient(env, log) : null,
+          settings: async () => ({
+            reelPipeline: await getSetting(db, SETTINGS.reelPipeline, log),
+            craftProfileName: await getSetting(db, SETTINGS.craftProfileName, log),
+            studioDailySpendCapUsd: await getSetting(db, SETTINGS.studioDailySpendCapUsd, log),
+          }),
+          resolveProfile: (name: string) => resolveCraftProfile(db, name, log),
+        },
         broll: env.PEXELS_API_KEY
           ? (script: ReelScript, item: ItemForRender) =>
               pickBroll(
@@ -236,6 +247,7 @@ export default {
         try {
           await sampleBoxes({
             urls: parseBoxUrls(env.BOX_URLS),
+            studioUrl: env.STUDIO_BOX_URL?.trim() || undefined,
             store: createBoxSampleStore(sampleDb),
             log,
           })

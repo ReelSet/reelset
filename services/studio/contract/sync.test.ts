@@ -34,6 +34,9 @@ function defaultProfile(): Json {
       fixTask: 'craft.fixTask@1',
       reviewTask: 'craft.reviewTask@1',
       imageCaptionTask: 'craft.imageCaptionTask@1',
+      reelContext: 'craft.reelContext@1',
+      planFeedbackInvalid: 'craft.planFeedback.invalid@1',
+      planFeedbackNotJson: 'craft.planFeedback.notJson@1',
     },
     stages: {
       screenshot: true,
@@ -57,12 +60,8 @@ function defaultProfile(): Json {
 const good: [string, (p: Json) => void][] = [
   ['the default profile', () => {}],
   [
-    'optional prompt slots pinned',
-    (p) => {
-      p.prompts.reelContext = 'craft.reelContext@2'
-      p.prompts.planFeedbackInvalid = 'craft.planFeedback.invalid@1'
-      p.prompts.planFeedbackNotJson = 'craft.planFeedback.notJson@1'
-    },
+    'an author prompt slot pinned to a later version',
+    (p) => (p.prompts.reelContext = 'craft.reelContext@2'),
   ],
   [
     'a reviewer role and review rounds',
@@ -112,6 +111,9 @@ const bad: [string, (p: Json) => void][] = [
   ['a prompt pinned to latest', (p) => (p.prompts.guide = 'craft.guide@latest')],
   ['a prompt pinned to version 0', (p) => (p.prompts.fixTask = 'craft.fixTask@0')],
   ['a missing required prompt slot', (p) => delete p.prompts.sceneTask],
+  ['a missing reelContext pin', (p) => delete p.prompts.reelContext],
+  ['a missing planFeedbackInvalid pin', (p) => delete p.prompts.planFeedbackInvalid],
+  ['a missing planFeedbackNotJson pin', (p) => delete p.prompts.planFeedbackNotJson],
   ['an unpinned optional prompt', (p) => (p.prompts.reelContext = 'craft.reelContext')],
   ['a zero kit version', (p) => (p.kit.version = 0)],
   ['a fractional kit version', (p) => (p.kit.version = 1.5)],

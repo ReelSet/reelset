@@ -1,0 +1,353 @@
+import { z } from 'zod'
+import type {
+  CraftProfileConfig,
+  ReelPipelineId,
+  ResolvedCraftProfile,
+  ResolvedModel,
+  ResolvedPrompts,
+  Source,
+  SpendInput,
+} from '@reelset/core'
+import { containerTitle } from './plan'
+import type { ItemFacts } from './facts'
+import type { BrollPick } from './pexels'
+import type { ItemForRender } from './store'
+import type { StudioClient } from './studio-client'
+import type { studioCraftJobSchema } from '../../../services/studio/contract/job'
+import { AUTHOR_PROMPT_SLOTS } from '../../../services/studio/contract/slots'
+import { PROMPT_CATALOG } from '../../../services/studio/pipeline/prompts'
+
+export const CRAFT_PIPELINE = 'studio-craft' satisfies ReelPipelineId
+
+export const MAX_JOB_IMAGES = 20
+export const MAX_JOB_BROLL = 20
+const TEXT_MAX = 300
+const ALT_MAX = 500
+const TITLE_MAX = 500
+
+/** The `POST /render` body: the box's own schema, so the two cannot drift apart. */
+export type StudioJob = z.input<typeof studioCraftJobSchema>
+
+const count = z.number().int().min(0)
+
+const reportLlmSchema = z.object({
+  role: z.string(),
+  model: z.string(),
+  calls: count,
+  inputTokens: count,
+  outputTokens: count,
+  cacheReadTokens: count,
+  cacheWriteTokens: count,
+  costUsd: z.number().min(0),
+  peak: z.boolean(),
+})
+
+/** Only the fields the worker reads; an extra key from a newer box is dropped, never forwarded. */
+export const studioReportSchema = z.object({
+  profile: z.string(),
+  promptSet: z.string(),
+  kitVersion: z.number().int(),
+  prompts: z.array(
+    z.object({ slot: z.string(), name: z.string(), version: z.number().int(), sha256: z.string() }),
+  ),
+  stages: z.array(z.object({ name: z.string(), ms: count, ok: z.boolean() })),
+  llm: z.array(reportLlmSchema),
+  totalUsd: z.number().min(0),
+  fallbacks: z.array(z.object({ sceneId: z.string(), reason: z.string() })),
+  gateReasons: z.array(z.string()),
+  warnings: z.array(z.string()),
+  pexelsCredits: z.array(
+    z.object({ creator: z.string(), creatorUrl: z.string(), pageUrl: z.string() }),
+  ),
+  video: z
+    .object({
+      bytes: z.number().int().positive(),
+      durationSec: z.number().positive(),
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+      crf: z.number().int().min(0),
+    })
+    .optional(),
+  poster: z.object({ bytes: z.number().int().positive() }).optional(),
+})
+export type StudioReport = z.infer<typeof studioReportSchema>
+
+export const STUDIO_STATES = ['running', 'done', 'gated', 'failed', 'absent'] as const
+
+export const studioStateSchema = z.object({
+  state: z.enum(STUDIO_STATES),
+  reasons: z.array(z.string()).optional(),
+  report: studioReportSchema.optional(),
+})
+export type StudioState = z.infer<typeof studioStateSchema>
+
+export type CraftSettings = {
+  reelPipeline: ReelPipelineId
+  craftProfileName: string
+  studioDailySpendCapUsd: number
+}
+
+export type CraftDeps = {
+  /** Null when STUDIO_BOX_URL or its token is not set: every craft request goes classic. */
+  client: StudioClient | null
+  settings: () => Promise<CraftSettings>
+  resolveProfile: (name: string) => Promise<ResolvedCraftProfile>
+}
+
+const clip = (text: string) => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX - 1)}…` : text)
+
+/** What the worker knows about the item beyond its links, as plain lines for the box's research step. */
+export function evidenceText(facts: ItemFacts): string | undefined {
+  const lines: string[] = []
+  const { repo, hn, reddit, youtube, paper, article } = facts
+  if (repo) {
+    const name = [repo.owner, repo.name].filter(Boolean).join('/')
+    if (name)
+      lines.push(`GitHub repository ${name}${repo.description ? `: ${repo.description}` : ''}`)
+    const stats = [
+      repo.stars !== undefined ? `${repo.stars} stars` : null,
+      repo.forks !== undefined ? `${repo.forks} forks` : null,
+      repo.language ? `language ${repo.language}` : null,
+      repo.latestRelease ? `latest release ${repo.latestRelease}` : null,
+    ].filter(Boolean)
+    if (stats.length) lines.push(`Repository stats: ${stats.join(', ')}`)
+    if (repo.topics?.length) lines.push(`Topics: ${repo.topics.join(', ')}`)
+  }
+  if (hn) {
+    lines.push(`Hacker News: ${hn.points ?? 0} points, ${hn.comments ?? 0} comments`)
+    if (hn.topComment) lines.push(`Top Hacker News comment: ${hn.topComment}`)
+  }
+  if (reddit) {
+    lines.push(
+      `Reddit${reddit.subreddit ? ` r/${reddit.subreddit}` : ''}: ${reddit.upvotes ?? 0} upvotes, ${
+        reddit.comments ?? 0
+      } comments`,
+    )
+    if (reddit.text) lines.push(`Post: ${reddit.text}`)
+    if (reddit.topComment) lines.push(`Top Reddit comment: ${reddit.topComment}`)
+  }
+  if (youtube) {
+    lines.push(
+      `YouTube video${youtube.channel ? ` by ${youtube.channel}` : ''}${
+        youtube.views !== undefined ? `, ${youtube.views} views` : ''
+      }${youtube.duration ? `, ${youtube.duration}` : ''}`,
+    )
+  }
+  if (paper) {
+    if (paper.authors?.length) lines.push(`Paper authors: ${paper.authors.join(', ')}`)
+    if (paper.abstract) lines.push(`Abstract: ${paper.abstract}`)
+  }
+  if (article) {
+    const by = [article.site, article.author].filter(Boolean).join(', ')
+    if (by) lines.push(`Article: ${by}`)
+  }
+  return lines.length > 0 ? lines.join('\n') : undefined
+}
+
+function isHttps(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+export function jobImages(item: Pick<ItemForRender, 'images'>): StudioJob['images'] {
+  return item.images
+    .filter((image) => image.role !== 'junk' && isHttps(image.url))
+    .slice(0, MAX_JOB_IMAGES)
+    .map((image) => ({
+      url: image.url,
+      ...(image.alt ? { alt: image.alt.slice(0, ALT_MAX) } : {}),
+      ...(image.width ? { width: image.width } : {}),
+      ...(image.height ? { height: image.height } : {}),
+    }))
+}
+
+export function jobBroll(picks: readonly BrollPick[]): StudioJob['broll'] {
+  const seen = new Set<string>()
+  const out: StudioJob['broll'] = []
+  for (const pick of picks) {
+    const id = String(pick.id)
+    if (seen.has(id)) continue
+    if (!isHttps(pick.url) || !isHttps(pick.creatorUrl) || !isHttps(pick.pageUrl)) continue
+    seen.add(id)
+    out.push({
+      id,
+      url: pick.url,
+      creator: pick.creator.slice(0, 200),
+      creatorUrl: pick.creatorUrl,
+      pageUrl: pick.pageUrl,
+      ...(pick.seconds > 0 ? { duration: pick.seconds } : {}),
+    })
+    if (out.length >= MAX_JOB_BROLL) break
+  }
+  return out
+}
+
+export function buildStudioJob(input: {
+  jobId: string
+  item: ItemForRender & { source: Source }
+  resolved: ResolvedCraftProfile
+  broll: readonly BrollPick[]
+}): StudioJob {
+  const { item, resolved } = input
+  const evidence = evidenceText(item.facts)
+  return {
+    jobId: input.jobId,
+    itemId: item.id,
+    canonicalUrl: item.canonicalUrl,
+    title: containerTitle(item.title).slice(0, TITLE_MAX),
+    source: item.source,
+    ...(evidence ? { evidence } : {}),
+    images: jobImages(item),
+    broll: jobBroll(input.broll),
+    profile: resolved.profile,
+    models: resolved.models,
+    prompts: resolved.prompts,
+    promptSet: resolved.promptSetHash,
+    profileRef: `${resolved.name}@${resolved.version}`,
+    scriptPrompts: resolved.scriptPrompts,
+  }
+}
+
+/**
+ * The first prompt the box would refuse the job for: a script row of the catalog, or an author
+ * slot the profile does not pin. Null when none is missing. Names only, never text.
+ */
+export function missingPrompt(resolved: ResolvedCraftProfile): string | null {
+  for (const name of Object.keys(PROMPT_CATALOG)) {
+    if (!resolved.scriptPrompts[name]) return name
+  }
+  for (const slot of AUTHOR_PROMPT_SLOTS) {
+    if (!resolved.prompts[slot]) return slot
+  }
+  return null
+}
+
+/** One `llm` row per report entry: role, model and the profile pins ride along in meta. */
+export function craftSpendRows(report: StudioReport, renderKey: string): SpendInput[] {
+  return report.llm
+    .filter((row) => row.calls > 0)
+    .map((row) => ({
+      category: 'llm' as const,
+      units: row.inputTokens + row.outputTokens,
+      costUsd: row.costUsd,
+      meta: {
+        role: row.role,
+        model: row.model,
+        profile: report.profile,
+        promptSet: report.promptSet,
+        pipeline: CRAFT_PIPELINE,
+        renderKey,
+        provider: 'anthropic',
+        calls: row.calls,
+        peak: row.peak,
+        inputTokens: row.inputTokens,
+        outputTokens: row.outputTokens,
+        cacheReadTokens: row.cacheReadTokens,
+        cacheWriteTokens: row.cacheWriteTokens,
+      },
+    }))
+}
+
+/**
+ * What an attempt that ended without a box report is booked at, so the daily cap does not
+ * undercount: the profile's per-reel budget, flagged as an estimate.
+ */
+export function craftEstimateSpendRow(input: {
+  perReelUsd: number
+  renderKey: string
+  profile: string
+  reason: CraftFallbackReason
+}): SpendInput {
+  return {
+    category: 'llm',
+    units: 0,
+    costUsd: input.perReelUsd,
+    meta: {
+      pipeline: CRAFT_PIPELINE,
+      renderKey: input.renderKey,
+      profile: input.profile,
+      estimated: true,
+      reason: input.reason,
+      provider: 'anthropic',
+    },
+  }
+}
+
+export type CraftFallback = { reason: CraftFallbackReason; reasons?: string[] }
+
+export const CRAFT_FALLBACK_REASONS = [
+  'gated',
+  'failed',
+  'absent',
+  'timeout',
+  'too_large',
+  'bad_report',
+  'busy_timeout',
+  'unreachable_timeout',
+  'profile_unresolved',
+  'prompt_missing',
+  'spend_cap',
+] as const
+export type CraftFallbackReason = (typeof CRAFT_FALLBACK_REASONS)[number]
+
+/** Names, versions, hashes and numbers: nothing here may carry prompt or script text. */
+export function pipelineMeta(
+  report: StudioReport | undefined,
+  extra: { fallback?: CraftFallback; profile?: string } = {},
+): Record<string, unknown> {
+  const meta: Record<string, unknown> = { pipeline: CRAFT_PIPELINE }
+  if (extra.profile) meta.profile = extra.profile
+  if (report) {
+    const sum = (pick: (row: StudioReport['llm'][number]) => number) =>
+      report.llm.reduce((total, row) => total + pick(row), 0)
+    Object.assign(meta, {
+      profile: report.profile,
+      promptSet: report.promptSet,
+      kitVersion: report.kitVersion,
+      prompts: report.prompts,
+      stages: report.stages,
+      costUsd: report.totalUsd,
+      tokens: {
+        input: sum((r) => r.inputTokens),
+        output: sum((r) => r.outputTokens),
+        cacheRead: sum((r) => r.cacheReadTokens),
+        cacheWrite: sum((r) => r.cacheWriteTokens),
+      },
+      llm: report.llm,
+      fallbacks: report.fallbacks.map((f) => ({ sceneId: f.sceneId, reason: clip(f.reason) })),
+      gateReasons: report.gateReasons.map(clip),
+      warnings: report.warnings.map(clip),
+      pexelsCredits: report.pexelsCredits,
+      ...(report.video ? { video: report.video } : {}),
+    })
+  }
+  if (extra.fallback) {
+    meta.fallback = {
+      reason: extra.fallback.reason,
+      ...(extra.fallback.reasons?.length ? { reasons: extra.fallback.reasons.map(clip) } : {}),
+    }
+  }
+  return meta
+}
+
+/** The `render.credits` rows of a craft reel; `craft` makes the Instagram caption use the craft credit line. */
+export function craftCredits(report: StudioReport): Record<string, unknown>[] {
+  const seen = new Set<string>()
+  const out: Record<string, unknown>[] = []
+  for (const credit of report.pexelsCredits) {
+    if (seen.has(credit.pageUrl)) continue
+    seen.add(credit.pageUrl)
+    out.push({
+      kind: 'stock',
+      provider: 'pexels',
+      creator: credit.creator,
+      creatorUrl: credit.creatorUrl,
+      url: credit.pageUrl,
+      craft: true,
+    })
+  }
+  return out
+}

@@ -1,6 +1,7 @@
 /*
  * Ordinary English words that scenes set in capitals as labels. Acronyms, names and
  * technical terms stay out of this list on purpose: those must come from the script.
+ * Calendar names and UI labels are reviewed lists below; add to them by hand, never by pattern.
  */
 const WORDS = [
   'all any new old big low top end set get got use run key lock open shut safe risk bad good best now',
@@ -59,6 +60,24 @@ const WORDS = [
   'costly expensive cheap price value values worth worthless valuable useful useless',
   'sensitive fragile robust strong weak tough solid liquid meet noon midnight morning evening night hello world sample example demo',
 ]
+
+const CALENDAR = [
+  'january february march april june july august september october november december',
+  'jan feb mar apr jun jul aug sep sept oct nov dec',
+  'monday tuesday wednesday thursday friday saturday sunday',
+  'mon tue tues wed thu thur thurs fri sat sun',
+]
+
+const UI_LABELS = [
+  'editor editors terminal terminals entry entries pipeline pipelines definition definitions',
+  'dense sparse per summary overview details detail status label labels title titles name names',
+  'timeline axis chart charts table tables list lists item items header footer menu tab tabs',
+  'panel panels sidebar toolbar button buttons field fields form forms settings config log logs',
+  'query queries request requests response responses error errors warning warnings info total',
+  'count counts average min max index record records column columns series metric metrics',
+  'score scores report reports session sessions event events task tasks job jobs queue queues',
+]
+
 export const DISPLAY_WORDS: ReadonlySet<string> = new Set(
-  WORDS.join(' ').split(/\s+/).filter(Boolean),
+  [...WORDS, ...CALENDAR, ...UI_LABELS].join(' ').split(/\s+/).filter(Boolean),
 )

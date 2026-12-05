@@ -19,6 +19,7 @@ import {
 import { sha256Hex } from '../domain/hash'
 import type { Logger } from '../lib/logger'
 import { getLlmModels } from './llm-model.repo'
+import { ScriptPromptCorruptError, resolveScriptPrompts } from './studio-prompt.repo'
 
 export type CraftProfileFailure =
   | 'profile_missing'
@@ -48,6 +49,9 @@ export type ResolvedCraftProfile = {
   profile: CraftProfileConfig
   models: Record<string, ResolvedModel>
   prompts: ResolvedPrompts
+  /** The script pipeline's rows (latest `studio.*` versions) by name. */
+  scriptPrompts: Record<string, ResolvedPrompt>
+  /** Covers the pinned craft prompts and the script rows. */
   promptSetHash: string
 }
 
@@ -171,13 +175,27 @@ async function resolve(
     }
   }
 
+  let scriptPrompts: Record<string, ResolvedPrompt>
+  try {
+    scriptPrompts = await resolveScriptPrompts(db)
+  } catch (err) {
+    if (err instanceof ScriptPromptCorruptError) {
+      throw new CraftProfileError('prompt_corrupt', err.label)
+    }
+    throw err
+  }
+
   return {
     name: row.name,
     version: row.version,
     profile,
     models,
     prompts: prompts as ResolvedPrompts,
-    promptSetHash: await promptSetHash(prompts as ResolvedPrompts),
+    scriptPrompts,
+    promptSetHash: await promptSetHash({ ...prompts, ...scriptPrompts } as Record<
+      string,
+      ResolvedPrompt
+    >),
   }
 }
 

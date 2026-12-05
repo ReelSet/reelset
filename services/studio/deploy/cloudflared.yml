@@ -1,0 +1,9 @@
+# Source of truth for the tunnel's routing. The tunnel is remotely managed: tunnel-setup.sh pushes
+# the same ingress through the Cloudflare API, and cloudflared uses that copy. Only the studio API
+# is reachable; everything else answers 404. Outbound only, no inbound ports.
+no-autoupdate: true
+metrics: 127.0.0.1:20241
+ingress:
+  - hostname: studio.reelset.app
+    service: http://127.0.0.1:3200
+  - service: http_status:404

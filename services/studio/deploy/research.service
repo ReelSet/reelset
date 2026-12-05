@@ -1,0 +1,23 @@
+[Unit]
+Description=Research service (SearXNG + crawl4ai via compose, 127.0.0.1:8088, containers capped at 1g)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/studio/research
+Environment=HOME=/root
+RuntimeDirectory=research
+RuntimeDirectoryMode=0700
+ExecStartPre=+/opt/studio/app/deploy/derive-env.sh research
+ExecStart=/usr/bin/docker compose up --no-build --remove-orphans
+ExecStop=/usr/bin/docker compose down
+ExecStopPost=+/bin/rm -f /opt/studio/research/.env
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

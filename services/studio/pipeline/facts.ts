@@ -30,6 +30,19 @@ const MIN_CONTENT_WORDS = 3
 const NEGATION_WINDOW = 8
 const DEBUG_FILE = 'facts-debug.json'
 
+export type FactsGateRule = 'thin_ledger' | 'no_concept_fact' | 'counterweight_not_verified'
+
+/** The facts gate refused the ledger. The rule id is safe to log; the message carries claim text. */
+export class FactsGateError extends Error {
+  constructor(
+    readonly rule: FactsGateRule,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'FactsGateError'
+  }
+}
+
 export type Kind = 'news' | 'concept'
 export type Doc = { url: string; title: string; text: string; researchKind?: string }
 export type KindedDoc = Doc & { kind: Kind }
@@ -464,23 +477,42 @@ export function explainCounterweight(counterweight: string, docs: KindedDoc[]): 
 
 /** Returns the error message of the first failed gate, or null. `explain` adds the reason a
  * counterweight is missing. */
+export function gateFailure(
+  kept: Verified[],
+  counterweight: string | null,
+  minFacts: number,
+  explain: () => string = () => '',
+): { rule: FactsGateRule; message: string } | null {
+  if (kept.length < minFacts) {
+    return {
+      rule: 'thin_ledger',
+      message: `thin ledger: ${kept.length} verified facts, need at least ${minFacts} (minFacts)`,
+    }
+  }
+  if (!kept.some((v) => v.doc.kind === 'concept')) {
+    return {
+      rule: 'no_concept_fact',
+      message:
+        'no verified concept fact: nothing in the background documents backed a fact, so the script would have to explain how things work from memory',
+    }
+  }
+  if (counterweight && !bestCounterweight(counterweight, kept)) {
+    const why = explain()
+    return {
+      rule: 'counterweight_not_verified',
+      message: `counterweight not verified: ${counterweight}${why ? ` (${why})` : ''}`,
+    }
+  }
+  return null
+}
+
 export function gateProblem(
   kept: Verified[],
   counterweight: string | null,
   minFacts: number,
   explain: () => string = () => '',
 ): string | null {
-  if (kept.length < minFacts) {
-    return `thin ledger: ${kept.length} verified facts, need at least ${minFacts} (minFacts)`
-  }
-  if (!kept.some((v) => v.doc.kind === 'concept')) {
-    return 'no verified concept fact: nothing in the background documents backed a fact, so the script would have to explain how things work from memory'
-  }
-  if (counterweight && !bestCounterweight(counterweight, kept)) {
-    const why = explain()
-    return `counterweight not verified: ${counterweight}${why ? ` (${why})` : ''}`
-  }
-  return null
+  return gateFailure(kept, counterweight, minFacts, explain)?.message ?? null
 }
 
 /** At most `max`, one fact per document per round so no page crowds out the rest. A fact in
@@ -681,11 +713,14 @@ export async function runFacts(
     log.debug({ reason: d.reason, quote: clip(d.quote, 80) }, 'candidate dropped')
   }
 
-  const problem = gateProblem(verified, plan.counterweight, minFacts, () =>
+  const failure = gateFailure(verified, plan.counterweight, minFacts, () =>
     explainMissing(plan.counterweight ?? '', docs, forced, dropped),
   )
-  if (problem) {
-    log.warn({ problem: clip(problem, 160), verified: verified.length }, 'facts gate failed')
+  if (failure) {
+    log.warn(
+      { rule: failure.rule, problem: clip(failure.message, 160), verified: verified.length },
+      'facts gate failed',
+    )
     const where = deps.saveDebug
       ? await deps.saveDebug({
           documents: docs,
@@ -699,8 +734,9 @@ export async function runFacts(
           dropped,
         })
       : null
-    throw new Error(
-      `${problem} (${where ? `the documents and the rejected candidates are saved in ${DEBUG_FILE}, in ${where}` : 'the documents could not be saved'})`,
+    throw new FactsGateError(
+      failure.rule,
+      `${failure.message} (${where ? `the documents and the rejected candidates are saved in ${DEBUG_FILE}, in ${where}` : 'the documents could not be saved'})`,
     )
   }
 

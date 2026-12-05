@@ -5,6 +5,7 @@ import {
   BOX_BUSY_STATUS,
   CLOUDFLARE_ORIGIN_TIMEOUT_STATUS,
   CONTAINER_BASE_URL,
+  DOWNLOAD_TIMEOUT_MS,
   RENDER_TIMEOUT_MS,
   TEMPLATE_VERSION,
 } from './constants'
@@ -63,9 +64,15 @@ const metadataSchema = z.object({
 })
 export type RenderMetadata = z.infer<typeof metadataSchema>
 
+export type DownloadedAsset = {
+  body: ReadableStream<Uint8Array>
+  contentLength: number | null
+}
+
 export type ContainerClient = {
   render(input: RenderInput): Promise<RenderMetadata>
-  download(jobId: string, asset: 'video' | 'poster' | 'thumb'): Promise<ArrayBuffer>
+  /** The body is a stream: the caller pipes it on, nothing here holds the file. */
+  download(jobId: string, asset: 'video' | 'poster' | 'thumb'): Promise<DownloadedAsset>
   remove(jobId: string): Promise<void>
 }
 
@@ -109,6 +116,12 @@ async function failureFrom(res: Response, what: string): Promise<RenderJobError>
   )
 }
 
+export function parseContentLength(headers: Headers): number | null {
+  const raw = headers.get('content-length')
+  if (raw === null || !/^\d+$/.test(raw)) return null
+  return Number(raw)
+}
+
 export function createContainerClient(fetcher: ContainerFetcher, log: Logger): ContainerClient {
   return {
     async render(input) {
@@ -143,9 +156,12 @@ export function createContainerClient(fetcher: ContainerFetcher, log: Logger): C
     },
 
     async download(jobId, asset) {
-      const res = await send(fetcher, `/render/${jobId}/${asset}`, {}, 60_000, log)
+      const res = await send(fetcher, `/render/${jobId}/${asset}`, {}, DOWNLOAD_TIMEOUT_MS, log)
       if (!res.ok) throw await failureFrom(res, `download ${asset}`)
-      return res.arrayBuffer()
+      if (!res.body) {
+        throw new RenderJobError('bad_container_response', `download ${asset} had no body`)
+      }
+      return { body: res.body, contentLength: parseContentLength(res.headers) }
     },
 
     async remove(jobId) {

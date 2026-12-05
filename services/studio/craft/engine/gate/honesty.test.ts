@@ -225,6 +225,55 @@ describe('honesty: display words, urls and decoration', () => {
   })
 })
 
+describe('honesty: calendar and UI data labels', () => {
+  const ctx: HonestyContext = { narration: 'The tool shipped over four months.' }
+
+  it('lets month names and abbreviations through on a timeline axis', () => {
+    const code = scene(
+      ['AUG', 'SEP', 'OCT', 'NOV', 'DEC', 'JAN', 'FEB', 'MAR', 'APR', 'JUN', 'JUL', 'SEPT']
+        .map((m) => `<Rise str="${m}" />`)
+        .join('') + '<Rise str="OCTOBER" /><Rise str="NOVEMBER" /><Rise str="AUGUST" />',
+    )
+    expect(tokens(code, ctx)).toEqual([])
+  })
+
+  it('lets weekday names and abbreviations through', () => {
+    const code = scene(
+      ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN', 'MONDAY', 'TUESDAY', 'WEDNESDAY']
+        .map((d) => `<Rise str="${d}" />`)
+        .join('') + '<Rise str="THURSDAY" /><Rise str="FRIDAY" /><Rise str="SATURDAY" />',
+    )
+    expect(tokens(code, ctx)).toEqual([])
+  })
+
+  it('lets common UI and data labels through', () => {
+    const labels = ['EDITOR', 'TERMINAL', 'ENTRIES', 'PIPELINE', 'DEFINITION', 'DENSE', 'PER']
+    const code = scene(labels.map((l) => `<Rise str="${l}" />`).join(''))
+    expect(tokens(code, ctx)).toEqual([])
+  })
+
+  it('still flags acronyms that are not on the reviewed list', () => {
+    const code = scene(`<Rise str="POC" /><Rise str="GEO" /><Rise str="TEX" />`)
+    expect(tokens(code, ctx)).toEqual(['POC', 'GEO', 'TEX'])
+  })
+
+  it('still flags a month label next to a year the script never gave', () => {
+    const code = scene(`<Rise str="NOV 2031" /><Rise str="AUG" />`)
+    expect(checkHonesty(code, ctx)).toEqual([
+      expect.objectContaining({ token: '2031', kind: 'year' }),
+    ])
+  })
+
+  it('accepts the year when the narration gives it', () => {
+    const spoken: HonestyContext = { narration: 'It launched in November 2031.' }
+    expect(tokens(scene(`<Rise str="NOV 2031" />`), spoken)).toEqual([])
+  })
+
+  it('does not let the label list excuse an acronym built from a month', () => {
+    expect(tokens(scene(`<Rise str="NOVA" /><Rise str="SEPA" />`), ctx)).toEqual(['NOVA', 'SEPA'])
+  })
+})
+
 describe('honesty: identifier-style keys do not hide acronyms', () => {
   it('flags POC under name, kind and other label keys in objects', () => {
     for (const key of ['name', 'kind', 'mode', 'variant', 'icon', 'values', 'id', 'key']) {

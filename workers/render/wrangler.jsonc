@@ -38,6 +38,9 @@
     ],
   },
   "triggers": { "crons": ["*/5 * * * *"] },
+  // Secrets, set with `wrangler secret put` or scripts/maintenance/deploy-render.sh, never here:
+  // RENDER_BOX_TOKEN, CHATTERBOX_TOKEN, PEXELS_API_KEY, ALERT_WEBHOOK_URL, IG_*, META_*,
+  // STUDIO_BOX_URL and STUDIO_BOX_TOKEN (the studio box; unset means every reel renders classic).
   "vars": {
     "TTS_VOICE": "en-US-AriaNeural",
     "BOX_URLS": "https://box1.reelset.app,https://box2.reelset.app",

@@ -1,9 +1,28 @@
-import { createLogger, type SpendInput, type TransitionInput } from '@reelset/core'
+import { createLogger, type Logger, type SpendInput, type TransitionInput } from '@reelset/core'
 import { TEMPLATE_VERSION } from './constants'
 import type { ContainerFetcher } from './container-client'
-import type { ItemForRender, RenderDone, RenderRow, RenderStore } from './store'
+import type { ItemForRender, LatestRender, RenderDone, RenderRow, RenderStore } from './store'
 
 export const silentLog = createLogger({ app: 'test', level: 'silent' })
+
+/** A logger that keeps every call as one JSON line, for asserting that nothing secret is logged. */
+export function recordingLog(): { log: Logger; lines: string[] } {
+  const lines: string[] = []
+  const make = (bound: object): Logger => {
+    const write = (level: string) => (first: unknown, message?: unknown) =>
+      void lines.push(JSON.stringify({ level, ...bound, first, message }))
+    const fake = {
+      level: 'debug',
+      debug: write('debug'),
+      info: write('info'),
+      warn: write('warn'),
+      error: write('error'),
+      child: (extra: object) => make({ ...bound, ...extra }),
+    }
+    return fake as unknown as Logger
+  }
+  return { log: make({}), lines }
+}
 
 export const ITEM_ID = '3f0b6c0e-6f1d-4c5a-9a53-2f7d9d1b8a11'
 
@@ -38,14 +57,16 @@ export function makeItem(overrides: Partial<ItemForRender> = {}): ItemForRender 
 }
 
 export class FakeStore implements RenderStore {
-  renders = new Map<string, RenderRow & { error?: string; done?: RenderDone }>()
+  renders = new Map<string, RenderRow & { done?: RenderDone }>()
   calls: string[] = []
   constructor(public item: ItemForRender | null = makeItem()) {}
 
   async loadItem() {
     return this.item
   }
-  async ensureRender(_itemId: string, key: string) {
+  ensured: { key: string; pipeline?: string }[] = []
+  async ensureRender(_itemId: string, key: string, _templateVersion?: number, pipeline?: string) {
+    this.ensured.push({ key, pipeline })
     const existing = this.renders.get(key)
     if (existing) return existing
     const row = {
@@ -53,16 +74,37 @@ export class FakeStore implements RenderStore {
       status: 'queued' as const,
       videoKey: null,
       posterKey: null,
+      startedAt: null,
+      error: null,
     }
     this.renders.set(key, row)
     return row
+  }
+  /** Overrides what markRendering stamps, so a test can age a render. */
+  nowForStart = () => new Date()
+  latest: LatestRender | null = null
+  studioSpent = 0
+  fallbacks: { key: string; error: string; meta: Record<string, unknown> }[] = []
+  async latestDoneRender() {
+    this.calls.push('latest_render')
+    return this.latest
+  }
+  async studioSpentTodayUsd() {
+    this.calls.push('studio_spent')
+    return this.studioSpent
+  }
+  async markFallback(key: string, error: string, meta: Record<string, unknown>) {
+    this.calls.push(`fallback:${error}`)
+    this.fallbacks.push({ key, error, meta })
+    const row = this.renders.get(key)
+    if (row) Object.assign(row, { status: 'failed', error })
   }
   attemptsCounted = 0
   async markRendering(key: string, countAttempt = true) {
     this.calls.push('rendering')
     if (countAttempt) this.attemptsCounted++
     const row = this.renders.get(key)
-    if (row) row.status = 'rendering'
+    if (row) Object.assign(row, { status: 'rendering', startedAt: this.nowForStart() })
   }
   async markDone(key: string, done: RenderDone) {
     this.calls.push('done')
@@ -106,12 +148,17 @@ export type FakeContainerOptions = {
 
 export class FakeContainer implements ContainerFetcher {
   requests: { method: string; path: string; body?: unknown }[] = []
+  rawBodies: string[] = []
   constructor(private opts: FakeContainerOptions = {}) {}
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname
     const entry: { method: string; path: string; body?: unknown } = { method: request.method, path }
-    if (request.method === 'POST') entry.body = await request.json()
+    if (request.method === 'POST') {
+      const raw = await request.text()
+      this.rawBodies.push(raw)
+      entry.body = JSON.parse(raw)
+    }
     this.requests.push(entry)
     const videoBytes = this.opts.videoBytes ?? 1000
     if (request.method === 'POST' && path === '/render') {
@@ -147,18 +194,43 @@ export class FakeContainer implements ContainerFetcher {
 }
 
 export class FakeMedia {
-  puts: { key: string; bytes: number; contentType?: string; cacheControl?: string }[] = []
+  puts: {
+    key: string
+    bytes: number
+    contentType?: string
+    cacheControl?: string
+    streamed: boolean
+    maxChunk: number
+  }[] = []
   objects = new Map<string, string>()
   deletes: string[] = []
   failPuts = false
-  async put(key: string, value: ArrayBuffer | string, options?: R2PutOptions) {
+  async put(
+    key: string,
+    value: ArrayBuffer | string | ReadableStream<Uint8Array>,
+    options?: R2PutOptions,
+  ) {
     if (this.failPuts) throw new Error('r2 down')
-    const bytes =
-      typeof value === 'string' ? new TextEncoder().encode(value).byteLength : value.byteLength
-    if (typeof value === 'string') this.objects.set(key, value)
+    let bytes = 0
+    let maxChunk = 0
+    const streamed = value instanceof ReadableStream
+    if (typeof value === 'string') {
+      this.objects.set(key, value)
+      bytes = new TextEncoder().encode(value).byteLength
+    } else if (value instanceof ReadableStream) {
+      const reader = value.getReader()
+      for (;;) {
+        const { done, value: chunk } = await reader.read()
+        if (done) break
+        bytes += chunk.byteLength
+        maxChunk = Math.max(maxChunk, chunk.byteLength)
+      }
+    } else bytes = value.byteLength
     this.puts.push({
       key,
       bytes,
+      maxChunk,
+      streamed,
       contentType: (options?.httpMetadata as R2HTTPMetadata | undefined)?.contentType,
       cacheControl: (options?.httpMetadata as R2HTTPMetadata | undefined)?.cacheControl,
     })
