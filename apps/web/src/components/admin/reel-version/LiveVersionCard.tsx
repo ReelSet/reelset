@@ -1,6 +1,10 @@
 import type { ReelPipelineId } from '@reelset/core'
+import Link from 'next/link'
+import { buttonPrimary } from '@/components/admin/primitives'
 import { fmtUsd } from '@/lib/admin/format'
+import { ADMIN_ROUTES } from '@/lib/admin/nav'
 import { PIPELINE_LABELS, budgetUsage, fmtMoney, versionLabel } from '@/lib/admin/reel-version'
+import { reelsPerDay } from '@/lib/admin/version-builder'
 import type { TodayStats, VersionRow } from '@/server/admin/reel-version'
 
 type Props = {
@@ -9,6 +13,7 @@ type Props = {
   profile: VersionRow | null
   today: TodayStats
   dailyCapUsd: number
+  estimateUsd: number | null
 }
 
 function Stat({ label, children }: { label: string; children: React.ReactNode }) {
@@ -59,9 +64,25 @@ function Recipe({ profile }: { profile: VersionRow }) {
   )
 }
 
-function TodayStrip({ today, dailyCapUsd }: { today: TodayStats; dailyCapUsd: number }) {
+function TodayStrip({
+  today,
+  dailyCapUsd,
+  profile,
+  estimateUsd,
+}: {
+  today: TodayStats
+  dailyCapUsd: number
+  profile: VersionRow | null
+  estimateUsd: number | null
+}) {
+  const perDay =
+    profile?.perReelUsd != null ? reelsPerDay(dailyCapUsd, profile.perReelUsd, estimateUsd) : null
   return (
     <div className="mt-6 flex flex-wrap gap-x-10 gap-y-4 border-t border-line/60 pt-5">
+      <Stat label="Cost per reel (last week)">
+        {estimateUsd === null ? 'not enough data' : `≈ ${fmtMoney(estimateUsd)}`}
+      </Stat>
+      {perDay !== null ? <Stat label="Fits in the daily budget">about {perDay} a day</Stat> : null}
       <Stat label="Craft reels made today (UTC)">{today.reelsDone}</Stat>
       <Stat label="Craft spend today">
         <span>
@@ -74,7 +95,14 @@ function TodayStrip({ today, dailyCapUsd }: { today: TodayStats; dailyCapUsd: nu
 }
 
 /** The version new reels use right now: what it is, where it runs, its recipe in plain words, today's numbers. */
-export function LiveVersionCard({ pipeline, profileName, profile, today, dailyCapUsd }: Props) {
+export function LiveVersionCard({
+  pipeline,
+  profileName,
+  profile,
+  today,
+  dailyCapUsd,
+  estimateUsd,
+}: Props) {
   const { name, runsOn } = PIPELINE_LABELS[pipeline]
   const craft = pipeline === 'studio-craft'
   const label = profile ? versionLabel(profile.name, profile.version) : profileName
@@ -86,6 +114,9 @@ export function LiveVersionCard({ pipeline, profileName, profile, today, dailyCa
           <span className="h-1.5 w-1.5 rounded-full bg-ok" />
           Live
         </span>
+        <Link href={`${ADMIN_ROUTES.reelVersion}/new`} className={`${buttonPrimary} ml-auto`}>
+          New version
+        </Link>
       </div>
       <h2 className="mt-2 text-lg font-semibold tracking-tight">
         {craft ? `${name} · ${label}` : name}
@@ -99,7 +130,14 @@ export function LiveVersionCard({ pipeline, profileName, profile, today, dailyCa
         </p>
       ) : null}
       {craft && profile ? <Recipe profile={profile} /> : null}
-      {craft ? <TodayStrip today={today} dailyCapUsd={dailyCapUsd} /> : null}
+      {craft ? (
+        <TodayStrip
+          today={today}
+          dailyCapUsd={dailyCapUsd}
+          profile={profile}
+          estimateUsd={estimateUsd}
+        />
+      ) : null}
     </section>
   )
 }

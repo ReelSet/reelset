@@ -56,9 +56,9 @@ describe('navBadges', () => {
 })
 
 describe('gate routes', () => {
-  it('lists the review queue under Pipeline and its settings under Settings', () => {
+  it('lists the review queue under Pipeline and its settings under Settings > Advanced', () => {
     expect(PIPELINE_TABS).toContainEqual({ href: ADMIN_ROUTES.gate, label: 'Gate' })
-    expect(SETTINGS_TABS).toContainEqual({ href: ADMIN_ROUTES.gateSettings, label: 'Gate' })
+    expect(activeTabHref(ADMIN_ROUTES.gateSettings, SETTINGS_TABS)).toBe(ADMIN_ROUTES.settings)
   })
 
   it('never lights up both groups for one page', () => {
@@ -89,14 +89,17 @@ describe('activeTabHref', () => {
 })
 
 describe('settings tabs', () => {
-  it('opens on the reel version and labels the director as classic', () => {
-    expect(SETTINGS_TABS.map((t) => t.label)).toEqual([
-      'Reel version',
-      'General',
-      'Gate',
-      'Director (classic)',
-    ])
+  it('has two tabs and opens on Essentials', () => {
+    expect(SETTINGS_TABS.map((t) => t.label)).toEqual(['Essentials', 'Advanced'])
     expect(group('settings').href).toBe(ADMIN_ROUTES.reelVersion)
     expect(isGroupActive(ADMIN_ROUTES.reelVersion, group('settings'))).toBe(true)
+  })
+
+  it('lights Essentials for the new version page and Advanced for gate and director pages', () => {
+    const tabs = SETTINGS_TABS
+    expect(activeTabHref(`${ADMIN_ROUTES.reelVersion}/new`, tabs)).toBe(ADMIN_ROUTES.reelVersion)
+    expect(activeTabHref(ADMIN_ROUTES.settings, tabs)).toBe(ADMIN_ROUTES.settings)
+    expect(activeTabHref(ADMIN_ROUTES.director, tabs)).toBe(ADMIN_ROUTES.settings)
+    expect(isGroupActive(ADMIN_ROUTES.director, group('settings'))).toBe(true)
   })
 })

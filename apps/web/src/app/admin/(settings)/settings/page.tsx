@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { CollapsedSection, SettingsSectionCard } from '@/components/admin/settings/SettingsSections'
 import { SettingsNav } from '@/components/admin/settings/SettingsNav'
 import { Flash, Toolbar } from '@/components/admin/ui'
@@ -9,7 +10,7 @@ import { currentSettings } from '@/server/admin/queries'
 import { getDb } from '@/server/db'
 import { routeLog } from '@/server/logger'
 
-export const metadata = { title: 'General settings' }
+export const metadata = { title: 'Advanced settings' }
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> }
 
@@ -24,7 +25,16 @@ export default async function SettingsPage({ searchParams }: Props) {
 
   return (
     <div>
-      <Toolbar hint="Runtime knobs read by ingest, render and the web app. Each setting saves on its own and applies on the next run." />
+      <Toolbar hint="Settings you rarely need. Each one saves on its own and applies on the next run." />
+      <p className="mb-8 flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
+        <span className="text-faint">Also in Advanced:</span>
+        <Link href={ADMIN_ROUTES.gateSettings} className="underline underline-offset-2">
+          Gate rules
+        </Link>
+        <Link href={ADMIN_ROUTES.director} className="underline underline-offset-2">
+          Classic director
+        </Link>
+      </p>
       <Flash value={sp.flash} />
       <div className="lg:grid lg:grid-cols-[10.5rem_minmax(0,1fr)] lg:gap-10">
         <SettingsNav sections={open} />

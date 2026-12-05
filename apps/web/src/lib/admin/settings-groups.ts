@@ -23,11 +23,13 @@ type SectionSpec = {
   rows: readonly RowSpec[]
 }
 
-// Keys that have their own home on the Reel version tab.
-export const REEL_VERSION_KEYS: readonly string[] = [
+// Keys shown on the Essentials tab (pipeline_paused as a status with a Resume button), not under Advanced.
+export const ESSENTIAL_KEYS: readonly string[] = [
   'reel_pipeline',
   'craft_profile_name',
   'studio_daily_spend_cap_usd',
+  'daily_reel_cap',
+  'pipeline_paused',
 ]
 
 export const OTHER_SECTION_ID = 'other'
@@ -36,15 +38,16 @@ export const SECTION_SPECS: readonly SectionSpec[] = [
   {
     id: 'daily-output',
     title: 'Daily output',
-    description: 'How many reels are made each day and which items are good enough to become one.',
-    rows: ['daily_reel_cap', 'render_max_in_flight', 'min_item_score', 'reel_retention_days'],
+    description: 'Which items are good enough to become a reel, and how long reels are kept.',
+    note: 'Reels per day lives on the Essentials tab.',
+    rows: ['render_max_in_flight', 'min_item_score', 'reel_retention_days'],
   },
   {
     id: 'spending',
     title: 'Spending limits',
     description:
       'Daily caps in USD. When one is reached, that part of the system waits for the next UTC day.',
-    note: 'The craft reel budget lives on the Reel version tab.',
+    note: 'The craft reel budget lives on the Essentials tab.',
     rows: ['pipeline_daily_spend_cap_usd', 'ask_daily_spend_cap_usd', 'scrape_daily_spend_cap_usd'],
   },
   {
@@ -146,7 +149,7 @@ export function groupSettingFields(
   specs: readonly SectionSpec[] = SECTION_SPECS,
 ): SettingsSection[] {
   const byKey = new Map(
-    fields.filter((f) => !REEL_VERSION_KEYS.includes(f.def.key)).map((f) => [f.def.key, f]),
+    fields.filter((f) => !ESSENTIAL_KEYS.includes(f.def.key)).map((f) => [f.def.key, f]),
   )
   const claimed = new Set(specKeys(specs))
   const unclaimed = [...byKey.keys()].filter((key) => !claimed.has(key))

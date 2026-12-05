@@ -21,7 +21,8 @@ export const ADMIN_ROUTES = {
 } as const
 
 export type AdminIcon = 'overview' | 'pipeline' | 'generate' | 'instagram' | 'settings'
-export type AdminTab = { href: string; label: string }
+/** `also` lists pages that light this tab without a tab of their own. */
+export type AdminTab = { href: string; label: string; also?: readonly string[] }
 export type NavBadge = 'pipeline' | 'generate' | 'instagram'
 
 export type NavSection = 'Monitor' | 'Publish' | 'Configure'
@@ -57,10 +58,12 @@ export const INSTAGRAM_TABS: readonly AdminTab[] = [
 ]
 
 export const SETTINGS_TABS: readonly AdminTab[] = [
-  { href: ADMIN_ROUTES.reelVersion, label: 'Reel version' },
-  { href: ADMIN_ROUTES.settings, label: 'General' },
-  { href: ADMIN_ROUTES.gateSettings, label: 'Gate' },
-  { href: ADMIN_ROUTES.director, label: 'Director (classic)' },
+  { href: ADMIN_ROUTES.reelVersion, label: 'Essentials' },
+  {
+    href: ADMIN_ROUTES.settings,
+    label: 'Advanced',
+    also: [ADMIN_ROUTES.gateSettings, ADMIN_ROUTES.director],
+  },
 ]
 
 export const NAV_GROUPS: readonly NavGroup[] = [
@@ -132,13 +135,20 @@ export function isActivePath(pathname: string, href: string): boolean {
   return current === target || current.startsWith(`${target}/`)
 }
 
+function tabMatchLength(pathname: string, tab: AdminTab): number {
+  const hrefs = [tab.href, ...(tab.also ?? [])].filter((href) => isActivePath(pathname, href))
+  return Math.max(0, ...hrefs.map((href) => href.length))
+}
+
 /** The one tab owning the path: the longest matching href, so a nested tab does not light its parent. */
 export function activeTabHref(pathname: string, tabs: readonly AdminTab[]): string | null {
-  const matches = tabs.filter((t) => isActivePath(pathname, t.href))
-  matches.sort((a, b) => b.href.length - a.href.length)
-  return matches[0]?.href ?? null
+  const scored = tabs
+    .map((tab) => ({ tab, length: tabMatchLength(pathname, tab) }))
+    .filter((s) => s.length > 0)
+  scored.sort((a, b) => b.length - a.length)
+  return scored[0]?.tab.href ?? null
 }
 
 export function isGroupActive(pathname: string, group: NavGroup): boolean {
-  return group.tabs.some((tab) => isActivePath(pathname, tab.href))
+  return group.tabs.some((tab) => tabMatchLength(pathname, tab) > 0)
 }

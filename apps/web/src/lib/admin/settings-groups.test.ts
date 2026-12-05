@@ -2,7 +2,7 @@ import { SETTINGS } from '@reelset/core'
 import { describe, expect, it } from 'vitest'
 import {
   OTHER_SECTION_ID,
-  REEL_VERSION_KEYS,
+  ESSENTIAL_KEYS,
   SECTION_SPECS,
   groupSettingFields,
   isWideField,
@@ -14,8 +14,8 @@ const keysOf = (sections: ReturnType<typeof groupSettingFields>) =>
   sections.flatMap((s) => s.rows.flatMap((row) => row.map((f) => f.def.key)))
 
 describe('groupSettingFields', () => {
-  it('places every setting in exactly one section, or on the Reel version tab', () => {
-    const placed = [...keysOf(groupSettingFields(settingFields())), ...REEL_VERSION_KEYS]
+  it('places every setting in exactly one section, or on the Essentials tab', () => {
+    const placed = [...keysOf(groupSettingFields(settingFields())), ...ESSENTIAL_KEYS]
     const all = settingFields().map((f) => f.def.key)
     expect([...placed].sort()).toEqual([...all].sort())
     expect(new Set(placed).size).toBe(placed.length)
@@ -39,9 +39,9 @@ describe('groupSettingFields', () => {
     expect(other?.rows.flat().map((f) => f.def.key)).toContain('brand_new_setting')
   })
 
-  it('adds no Other section while everything is mapped, except pipeline_paused', () => {
+  it('adds no Other section while everything is mapped', () => {
     const other = groupSettingFields(settingFields()).find((s) => s.id === OTHER_SECTION_ID)
-    expect(other?.rows.flat().map((f) => f.def.key)).toEqual(['pipeline_paused'])
+    expect(other).toBeUndefined()
   })
 
   it('pairs each count toggle with its threshold on one row', () => {

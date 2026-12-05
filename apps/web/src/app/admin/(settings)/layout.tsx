@@ -5,7 +5,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   return (
     <GroupShell
       title="Settings"
-      description="Which reel version is live, and the knobs behind it."
+      description="Essentials holds what you change day to day; everything else is under Advanced."
       tabs={SETTINGS_TABS}
     >
       {children}
