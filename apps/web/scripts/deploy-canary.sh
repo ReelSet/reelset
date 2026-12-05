@@ -63,15 +63,11 @@ fi
 npx wrangler versions deploy "$new@100%" -y --message "promote $new"
 log "promoted $new"
 
-# Workers Cache is per version, so the new version starts cold. Fill it (and the upper tier) for
-# the pages people land on, once per Accept header browsers send, since pages vary on Accept.
-chromium='text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'
-webkit='text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+# Workers Cache is per version, so the new version starts cold. Fill it for the pages people land
+# on; this reaches the CI runner's region, other regions fill on their first visit.
 reels=$(curl -s "$BASE/sitemap.xml" | grep -o "$BASE/r/[^<]*" | head -30 || true)
 warmed=0
 for url in "$BASE/" "$BASE/t" $reels; do
-  for accept in "$chromium" "$webkit"; do
-    curl -s -o /dev/null -H "accept: $accept" "$url" && warmed=$((warmed + 1)) || true
-  done
+  curl -s -o /dev/null -H 'accept: text/html' "$url" && warmed=$((warmed + 1)) || true
 done
 log "warmed $warmed cache entries"

@@ -153,16 +153,16 @@ describe('shapeForWorkersCache', () => {
     })
   const cdn = (res: Response) => res.headers.get('cloudflare-cdn-cache-control')
 
-  it('lets a shared-cacheable public page through, varied by host and accept', () => {
+  it('lets a shared-cacheable public page through, varied by host', () => {
     const out = shapeForWorkersCache(get('/'), page(), ADMIN)
     expect(cdn(out)).toBe('max-age=300, stale-while-revalidate=86400')
-    expect(out.headers.get('vary')).toBe('RSC, Next-Router-State-Tree, Host, Accept')
+    expect(out.headers.get('vary')).toBe('RSC, Next-Router-State-Tree, Host')
     expect(out.headers.get('cache-control')).toBe('s-maxage=300, stale-while-revalidate=2592000')
   })
 
   it('does not repeat vary names already present', () => {
-    const out = shapeForWorkersCache(get('/r/x'), page({ vary: 'rsc,Accept' }), ADMIN)
-    expect(out.headers.get('vary')).toBe('rsc,Accept, Host')
+    const out = shapeForWorkersCache(get('/r/x'), page({ vary: 'rsc,host' }), ADMIN)
+    expect(out.headers.get('vary')).toBe('rsc,host')
   })
 
   it('keeps every admin-host response out of the cache', () => {
@@ -177,6 +177,7 @@ describe('shapeForWorkersCache', () => {
       page({ 'cache-control': 'public, max-age=60' }),
       new Response('x'),
       page({}, 404),
+      page({ 'content-type': 'text/markdown; charset=utf-8', vary: 'rsc,Accept' }),
     ]
     for (const res of cases)
       expect(cdn(shapeForWorkersCache(get('/'), res, ADMIN))).toBe('no-store')

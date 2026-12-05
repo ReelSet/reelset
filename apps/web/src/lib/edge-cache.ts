@@ -89,7 +89,7 @@ export async function withRange(full: Response, range: string | null): Promise<R
 }
 
 const CDN_CACHE_CONTROL = 'cloudflare-cdn-cache-control'
-const SHARED_VARY = ['Host', 'Accept']
+const SHARED_VARY = ['Host']
 // OpenNext sends the ISR time left as s-maxage, down to 1s; a quiet page would then miss on almost
 // every visit. Content changes purge the cache (expireReels), so the floor only delays rankings.
 const MIN_EDGE_SECONDS = 300
@@ -104,7 +104,9 @@ function addVary(current: string | null, names: string[]): string {
 /**
  * Workers Cache answers before the Worker runs and keys on path and query only: not host, not
  * cookies. So only public-host responses Next already marks shared (`s-maxage`) may be stored,
- * and Host and Accept join Vary so admin.reelset.app and markdown agents never get public HTML.
+ * and Host joins Vary so admin.reelset.app never gets public HTML. Accept stays out of Vary (every
+ * browser sends its own, which splits the cache per browser), so negotiated markdown is never
+ * stored and a markdown-preferring agent may get the cached HTML, which links its markdown.
  */
 export function shapeForWorkersCache(
   req: Request,
@@ -120,6 +122,7 @@ export function shapeForWorkersCache(
     new URL(req.url).hostname !== adminHost &&
     res.status === 200 &&
     !res.headers.has('set-cookie') &&
+    !(res.headers.get('content-type') ?? '').includes('markdown') &&
     sMaxAge !== null &&
     !/\b(?:private|no-store|no-cache)\b/.test(cc)
   if (!shared) {
