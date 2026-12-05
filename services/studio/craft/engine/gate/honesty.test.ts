@@ -44,7 +44,7 @@ describe('honesty: acronyms', () => {
   it('accepts a close inflection of a spoken word, not an unrelated word', () => {
     const ctx: HonestyContext = { narration: 'You encrypt data and the encryption holds.' }
     expect(tokens(scene(`<Rise str="ENCRYPTED" />`), ctx)).toEqual([])
-    expect(tokens(scene(`<Rise str="ENCLAVE" />`), ctx)).toEqual(['ENCLAVE'])
+    expect(tokens(scene(`<Rise str="ENCRYPTX" />`), ctx)).toEqual(['ENCRYPTX'])
   })
 
   it('allows the allowlist and generic function words', () => {
@@ -134,7 +134,7 @@ describe('honesty: numbers and years', () => {
 
   it('allows zero-padded list markers', () => {
     expect(tokens(scene(`<b>01</b><b>02</b>`), ctx)).toEqual([])
-    expect(tokens(scene(`<b>3</b>`), ctx)).toEqual(['3'])
+    expect(tokens(scene(`<b>3</b>`), ctx)).toEqual([])
   })
 })
 
@@ -176,7 +176,8 @@ describe('honesty: decorative sample data', () => {
   it('allows code keywords in sample context only', () => {
     const code = scene(`<Code text="SELECT name FROM users" />`)
     expect(tokens(code, ctx)).toEqual([])
-    expect(tokens(scene(`<Rise str="SELECT" />`), ctx)).toEqual(['SELECT'])
+    expect(tokens(scene(`<Code text="DEF x" />`), ctx)).toEqual([])
+    expect(tokens(scene(`<Rise str="DEF" />`), ctx)).toEqual(['DEF'])
   })
 })
 
@@ -302,5 +303,103 @@ describe('honesty: identifier-style keys do not hide acronyms', () => {
       `<path d="M0 0L9 9" fill="ABC" stroke="DEF" className="GHI" viewBox="0 0 1 1" />`,
     )
     expect(tokens(code)).toEqual([])
+  })
+})
+
+describe('honesty: ordinary english words in capitals', () => {
+  const ctx: HonestyContext = {
+    narration: 'The NSA names API stability for post-quantum cryptography (PQC) on boot.',
+    facts: [],
+  }
+  const WORDS = [
+    'LIVE',
+    'STARTUP',
+    'EMULATION',
+    'PIXELS',
+    'REVERSE',
+    'CHANNEL',
+    'BOOT',
+    'TRANSLATION',
+    'NOTES',
+    'CONTEXT',
+    'DOCS',
+    'CATCH',
+    'DUPLICATE',
+  ]
+  const pqc: HonestyContext = { ...ctx, narration: 'Post-quantum cryptography resists attacks.' }
+
+  it('passes dictionary words that the script never spoke', () => {
+    const code = scene(WORDS.map((w) => `<Rise str="${w}" />`).join(''))
+    expect(tokens(code, pqc)).toEqual([])
+  })
+
+  it('passes simple inflections of dictionary words', () => {
+    const code = scene(
+      ['RUNNING', 'REVERSED', 'CHANNELS', 'EMULATIONS', 'CATCHES', 'STARTUPS', 'BOOTED', 'WRITER']
+        .map((w) => `<Rise str="${w}" />`)
+        .join(''),
+    )
+    expect(tokens(code, pqc)).toEqual([])
+  })
+
+  it('still flags invented acronyms and names that are not words', () => {
+    const code = scene(`<Rise str="POC" /><Rise str="KYBER" /><Rise str="FBI" />`)
+    expect(checkHonesty(code, pqc).map((f) => f.token)).toEqual(['POC', 'KYBER', 'FBI'])
+  })
+
+  it('still flags short dictionary entries that are names or shorthands, not common words', () => {
+    const code = scene(
+      ['NOVA', 'GEO', 'TEX', 'SHA', 'UFO', 'DUP'].map((w) => `<Rise str="${w}" />`).join(''),
+    )
+    expect(tokens(code, pqc).sort()).toEqual(['DUP', 'GEO', 'NOVA', 'SHA', 'TEX', 'UFO'])
+  })
+
+  it('passes KYBER, FBI and POC once spoken or cited', () => {
+    const spoken: HonestyContext = {
+      narration: 'Kyber is the key encapsulation winner.',
+      facts: ['FBI warned about POC code.'],
+    }
+    expect(
+      tokens(scene(`<Rise str="KYBER" /><Rise str="FBI" /><Rise str="POC" />`), spoken),
+    ).toEqual([])
+  })
+
+  it('passes API, NSA and PQC when spoken or cited', () => {
+    const code = scene(`<Rise str="API" /><Rise str="NSA" /><Rise str="PQC" />`)
+    expect(tokens(code, ctx)).toEqual([])
+  })
+
+  it('stem-matches the narration and facts', () => {
+    const spoken: HonestyContext = { narration: 'Kyberization of lattices.' }
+    expect(tokens(scene(`<Rise str="KYBERIZED" />`), spoken)).toEqual([])
+  })
+})
+
+describe('honesty: single-digit counters', () => {
+  const ctx: HonestyContext = { narration: 'A model scores a query.' }
+
+  it('passes the digits 0 to 9 and 10 as counters, axes and steps', () => {
+    const code = scene(
+      '<Rise str="0" /><Rise str="1 / 3" /><Rise str="STEP 7" /><Rise str="9" /><Rise str="10" />' +
+        '<b>{0}</b><b>{5}</b><b>{10}</b>',
+    )
+    expect(tokens(code, ctx)).toEqual([])
+  })
+
+  it('flags a single digit that carries a unit, an invented stat', () => {
+    const code = scene(
+      '<b>5x faster</b><b>7%</b><b>3M users</b><b>$9</b><b>9 out of 10 devs</b><b>4 percent</b>',
+    )
+    expect(tokens(code, ctx).sort()).toEqual(['3', '4', '5', '7', '9'])
+  })
+
+  it('still flags multi-digit numbers and decimals', () => {
+    const code = scene('<Rise str="11" /><Rise str="0.5" /><Rise str="73" /><Rise str="3.5" />')
+    expect(tokens(code, ctx).sort()).toEqual(['0.5', '11', '3.5', '73'])
+  })
+
+  it('still flags a year anywhere when the script never gave it', () => {
+    const code = scene('<Rise str="2031" /><b>{1999}</b>')
+    expect(checkHonesty(code, ctx).map((f) => f.kind)).toEqual(['year', 'year'])
   })
 })

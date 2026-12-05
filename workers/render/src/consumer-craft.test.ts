@@ -18,6 +18,7 @@ import {
   makeResolved,
   missingModel,
 } from './craft-testing'
+import type { StudioJob } from './craft'
 import { RenderJobError } from './errors'
 import { posterKeyFor, videoKeyFor } from './keys'
 import {
@@ -97,7 +98,17 @@ function setup(opts: SetupOptions = {}) {
 }
 
 const first = { itemId: ITEM_ID }
+/** A later delivery of a job the box accepted: the only kind that asks the box how it is doing. */
 const checkIn = (deferrals = 1, extra: object = {}) => ({
+  itemId: ITEM_ID,
+  pipeline: 'studio-craft',
+  deferrals,
+  accepted: true,
+  ...extra,
+})
+
+/** A later delivery of a job the box never took (busy or unreachable answers): it submits again. */
+const deferred = (deferrals = 1, extra: object = {}) => ({
   itemId: ITEM_ID,
   pipeline: 'studio-craft',
   deferrals,
@@ -133,7 +144,7 @@ describe('studio-craft routing', () => {
     expect(result).toEqual({
       action: 'defer',
       delaySeconds: STUDIO_CHECK_IN_DELAY_SECONDS,
-      message: { itemId: ITEM_ID, deferrals: 1, pipeline: 'studio-craft' },
+      message: { itemId: ITEM_ID, deferrals: 1, pipeline: 'studio-craft', accepted: true },
     })
     expect(studio!.calls).toEqual(['submit'])
     expect(container.requests).toEqual([])
@@ -214,7 +225,7 @@ describe('studio-craft routing', () => {
     expect(result).toEqual({
       action: 'defer',
       delaySeconds: 45,
-      message: { itemId: ITEM_ID, deferrals: 4, pipeline: 'studio-craft' },
+      message: { itemId: ITEM_ID, deferrals: 4, pipeline: 'studio-craft', accepted: true },
     })
     expect(studio!.calls).toEqual(['state'])
     expect(store.calls).not.toContain('rendering')
@@ -229,7 +240,13 @@ describe('studio-craft routing', () => {
     const result = await processRenderJob(deps, checkIn(1, { priority: true }), 1)
     expect(result).toMatchObject({
       action: 'defer',
-      message: { itemId: ITEM_ID, deferrals: 2, pipeline: 'studio-craft', priority: true },
+      message: {
+        itemId: ITEM_ID,
+        deferrals: 2,
+        pipeline: 'studio-craft',
+        accepted: true,
+        priority: true,
+      },
     })
   })
 })
@@ -617,7 +634,7 @@ describe('studio-craft waiting for the box', () => {
       const studio = new FakeStudio()
       studio.submitError = new RenderJobError(code, 'x')
       const { deps, store } = setup({ studio })
-      const result = await processRenderJob(deps, checkIn(BUSY_MAX_DEFERRALS), 1)
+      const result = await processRenderJob(deps, deferred(BUSY_MAX_DEFERRALS), 1)
       expect(result).toEqual(toClassic())
       expect(store.fallbacks[0]).toMatchObject({ error: `studio_${reason}` })
     },
@@ -627,11 +644,11 @@ describe('studio-craft waiting for the box', () => {
     const store = new FakeStore()
     store.studioSpent = 1.2
     const { deps, studio } = setup({ store })
-    const result = await processRenderJob(deps, checkIn(2), 1)
+    const result = await processRenderJob(deps, deferred(2), 1)
     expect(studio!.calls).toEqual(['submit'])
     expect(result).toMatchObject({
       action: 'defer',
-      message: { deferrals: 3, pipeline: 'studio-craft' },
+      message: { deferrals: 3, pipeline: 'studio-craft', accepted: true },
     })
   })
 
@@ -639,7 +656,7 @@ describe('studio-craft waiting for the box', () => {
     const store = new FakeStore()
     store.studioSpent = 1.9
     const { deps, studio } = setup({ store })
-    expect(await processRenderJob(deps, checkIn(2), 1)).toEqual(toClassic())
+    expect(await processRenderJob(deps, deferred(2), 1)).toEqual(toClassic())
     expect(studio!.calls).toEqual([])
     expect(store.fallbacks[0]).toMatchObject({ error: 'studio_spend_cap' })
   })
@@ -658,7 +675,7 @@ describe('studio-craft waiting for the box', () => {
 
   it('goes classic when the profile stopped resolving between a busy answer and the submit', async () => {
     const { deps, studio, store } = setup({ resolved: missingModel() })
-    expect(await processRenderJob(deps, checkIn(2), 1)).toEqual(toClassic())
+    expect(await processRenderJob(deps, deferred(2), 1)).toEqual(toClassic())
     expect(studio!.calls).toEqual([])
     expect(store.fallbacks[0]).toMatchObject({ error: 'studio_profile_unresolved' })
   })
@@ -669,6 +686,140 @@ describe('studio-craft waiting for the box', () => {
     const { deps, store } = setup({ studio })
     expect(await processRenderJob(deps, first, 1)).toEqual(toClassic())
     expect(store.fallbacks[0]).toMatchObject({ error: 'studio_failed' })
+  })
+})
+
+class SimBox extends FakeStudio {
+  jobs = new Map<string, 'running' | 'done'>()
+  constructor(public otherJobRunning: boolean) {
+    super()
+  }
+  async submit(job: StudioJob) {
+    this.calls.push('submit')
+    if (this.jobs.has(job.jobId)) return { state: 'running' as const }
+    if (this.otherJobRunning) throw new RenderJobError('busy', 'busy')
+    this.jobs.set(job.jobId, 'running')
+    this.submitted.push(job)
+    return { state: 'running' as const }
+  }
+  async state(jobId = '') {
+    this.calls.push('state')
+    const known = this.jobs.get(jobId)
+    if (!known) return { state: 'absent' as const }
+    if (known === 'running') return { state: 'running' as const }
+    return doneState()
+  }
+}
+
+describe('studio-craft canary: a busy box is not an accepted job', () => {
+  it('429 twice, then accepted, then done: never asks the box about a job it did not take', async () => {
+    const box = new SimBox(true)
+    const { deps, store, container } = setup({ studio: box })
+    const key = await craftKey()
+
+    const one = await processRenderJob(deps, first, 1)
+    expect(one).toEqual({
+      action: 'defer',
+      delaySeconds: STUDIO_CHECK_IN_DELAY_SECONDS,
+      message: { itemId: ITEM_ID, deferrals: 1, pipeline: 'studio-craft' },
+    })
+    expect(store.renders.get(key)!.status).toBe('queued')
+
+    const two = await processRenderJob(deps, (one as { message: object }).message, 1)
+    expect(two).toMatchObject({ action: 'defer', message: { deferrals: 2 } })
+    expect((two as { message: object }).message).not.toHaveProperty('accepted')
+    expect(box.calls).toEqual(['submit', 'submit'])
+
+    box.otherJobRunning = false
+    const three = await processRenderJob(deps, (two as { message: object }).message, 1)
+    expect(three).toEqual({
+      action: 'defer',
+      delaySeconds: STUDIO_CHECK_IN_DELAY_SECONDS,
+      message: { itemId: ITEM_ID, deferrals: 3, pipeline: 'studio-craft', accepted: true },
+    })
+    expect(box.calls).toEqual(['submit', 'submit', 'submit'])
+    expect(store.renders.get(key)!.status).toBe('rendering')
+
+    const four = await processRenderJob(deps, (three as { message: object }).message, 1)
+    expect(four).toMatchObject({ action: 'defer', message: { deferrals: 4, accepted: true } })
+    expect(box.calls.slice(3)).toEqual(['state'])
+
+    box.jobs.set(box.submitted[0]!.jobId, 'done')
+    expect(await processRenderJob(deps, (four as { message: object }).message, 1)).toEqual({
+      action: 'ack',
+    })
+    expect(store.renders.get(key)!.status).toBe('done')
+    expect(store.fallbacks).toEqual([])
+    expect(container.requests).toEqual([])
+  })
+
+  it('429 then a delivery: submits again with the gates, and absent never becomes a fallback', async () => {
+    const box = new SimBox(true)
+    const { deps, store } = setup({ studio: box })
+    const one = await processRenderJob(deps, first, 1)
+    const again = await processRenderJob(deps, (one as { message: object }).message, 1)
+    expect(again).toMatchObject({ action: 'defer', message: { deferrals: 2 } })
+    expect(box.calls).not.toContain('state')
+    expect(store.fallbacks).toEqual([])
+    expect(store.calls.filter((c) => c === 'studio_spent').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('a row left rendering by a crash before the box answered is submitted again, not checked', async () => {
+    const box = new SimBox(false)
+    const store = new FakeStore()
+    await seedRunning(store, new Date('2026-12-05T10:00:00Z'))
+    const { deps } = setup({ studio: box, store, now: Date.parse('2026-12-05T10:01:00Z') })
+    const result = await processRenderJob(deps, deferred(3), 1)
+    expect(box.calls).toEqual(['submit'])
+    expect(result).toMatchObject({ action: 'defer', message: { deferrals: 4, accepted: true } })
+    expect(store.fallbacks).toEqual([])
+  })
+
+  it('an unreachable box before acceptance defers without the accepted mark and submits again', async () => {
+    const studio = new FakeStudio()
+    studio.submitError = new RenderJobError('container_unreachable', 'down')
+    const { deps, store } = setup({ studio })
+    const one = await processRenderJob(deps, first, 1)
+    expect((one as { message: object }).message).not.toHaveProperty('accepted')
+    studio.submitError = null
+    const two = await processRenderJob(deps, (one as { message: object }).message, 1)
+    expect(studio.calls).toEqual(['submit', 'submit'])
+    expect(two).toMatchObject({ message: { deferrals: 2, accepted: true } })
+    expect(store.fallbacks).toEqual([])
+  })
+
+  it('still goes classic with reason busy_timeout after the deferral cap, never absent', async () => {
+    const box = new SimBox(true)
+    const { deps, store } = setup({ studio: box })
+    expect(await processRenderJob(deps, deferred(BUSY_MAX_DEFERRALS), 1)).toEqual(toClassic())
+    expect(store.fallbacks).toHaveLength(1)
+    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_busy_timeout' })
+    expect(box.calls).toEqual(['submit'])
+  })
+
+  it('keeps the accepted mark when a download hiccup defers a finished job', async () => {
+    const studio = new FakeStudio()
+    studio.state_ = doneState()
+    studio.failVideoDownload = new RenderJobError('busy', 'busy')
+    const store = new FakeStore()
+    const started = new Date('2026-12-05T10:00:00Z')
+    await seedRunning(store, started)
+    const { deps } = setup({ studio, store, now: started.getTime() + 60_000 })
+    expect(await processRenderJob(deps, checkIn(5), 1)).toMatchObject({
+      action: 'defer',
+      message: { deferrals: 6, accepted: true },
+    })
+  })
+
+  it('a job the box accepted that it later forgets still falls back as absent', async () => {
+    const box = new SimBox(false)
+    const { deps, store } = setup({ studio: box })
+    const accepted = await processRenderJob(deps, first, 1)
+    box.jobs.clear()
+    expect(await processRenderJob(deps, (accepted as { message: object }).message, 1)).toEqual(
+      toClassic(),
+    )
+    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_absent' })
   })
 })
 
@@ -818,7 +969,7 @@ describe('studio-craft with a prompt the box would refuse', () => {
   it('goes classic at submit time too, for a job a busy box deferred', async () => {
     const { deps, studio, store, rec } = setup({ resolved: lacking() })
     store.studioSpent = 0
-    const result = await processRenderJob(deps, checkIn(2), 1)
+    const result = await processRenderJob(deps, deferred(2), 1)
     expect(result).toEqual(toClassic())
     expect(studio!.calls).toEqual([])
     expect(store.fallbacks[0]).toMatchObject({ error: 'studio_prompt_missing' })
@@ -936,7 +1087,7 @@ describe('studio-craft spend of an attempt the box never reported', () => {
     const refused = new FakeStudio()
     refused.submitError = new RenderJobError('bad_container_response', 'rejected')
     for (const [studio, message] of [
-      [busy, checkIn(BUSY_MAX_DEFERRALS)],
+      [busy, deferred(BUSY_MAX_DEFERRALS)],
       [refused, first],
     ] as const) {
       const { deps, rec } = setup({ studio })

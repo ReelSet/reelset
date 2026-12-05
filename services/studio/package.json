@@ -18,6 +18,7 @@
     "@remotion/paths": "4.0.539",
     "@remotion/renderer": "4.0.539",
     "@remotion/shapes": "4.0.539",
+    "an-array-of-english-words": "2.0.0",
     "pino": "9.14.0",
     "react": "19.1.1",
     "react-dom": "19.1.1",

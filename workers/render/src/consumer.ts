@@ -96,6 +96,8 @@ export const jobMessageSchema = z.object({
   priority: z.boolean().optional(),
   /** Absent means "decide": the message, the item's latest render, then the reel_pipeline setting. */
   pipeline: reelPipelineSchema.optional(),
+  /** Craft only: the studio box took the job (202 or 409). Without it a delivery submits, never checks. */
+  accepted: z.boolean().optional(),
 })
 export type JobMessage = z.infer<typeof jobMessageSchema>
 
@@ -196,6 +198,7 @@ function deferredMessage(
   message: JobMessage,
   progress: Pick<Progress, 'pipeline'>,
   deferrals: number,
+  accepted = false,
 ): JobMessage {
   const pipeline =
     message.pipeline !== undefined || progress.pipeline !== 'classic'
@@ -205,6 +208,7 @@ function deferredMessage(
     itemId: message.itemId,
     deferrals,
     ...(pipeline ? { pipeline } : {}),
+    ...(accepted ? { accepted: true } : {}),
     ...(message.priority ? { priority: true } : {}),
   }
 }
@@ -221,7 +225,7 @@ function busyDeferral(
   return {
     action: 'defer',
     delaySeconds: message.priority ? PRIORITY_BUSY_RETRY_DELAY_SECONDS : BUSY_RETRY_DELAY_SECONDS,
-    message: deferredMessage(message, progress, deferrals),
+    message: deferredMessage(message, progress, deferrals, message.accepted === true),
   }
 }
 
@@ -297,6 +301,7 @@ async function runJob(
           itemId: item.id,
           ...(message.deferrals ? { deferrals: message.deferrals } : {}),
           ...(message.pipeline ? { pipeline: message.pipeline } : {}),
+          ...(message.accepted ? { accepted: true } : {}),
         },
       }
     }
@@ -726,7 +731,8 @@ async function runCraft(
   if (!client || !item.source)
     throw new RenderJobError('invalid_input', 'craft job without a studio')
   const jobId = containerJobId(key)
-  const submitted = existing.status === 'rendering'
+  // Only the box's 202/409 makes a job one it can be asked about; row status says nothing of it.
+  const submitted = message.accepted === true
 
   if (existing.status === 'failed' && existing.error === 'stuck_timeout') {
     // The reaper ran before this check-in: the attempt is over, so it is closed like a timeout.
@@ -755,7 +761,7 @@ async function runCraft(
       return craftWaitOrFallback(run, err, true)
     }
     log.info({ state: state.state }, 'studio job state')
-    if (state.state === 'running') return craftWaiting(run, STUDIO_CHECK_IN_DELAY_SECONDS)
+    if (state.state === 'running') return craftWaiting(run, STUDIO_CHECK_IN_DELAY_SECONDS, true)
     if (state.state === 'done') return finishCraft(run, state, jobId)
     return craftFallback(run, FALLBACK_STATE_REASON[state.state], state, true)
   }
@@ -815,7 +821,7 @@ async function runCraft(
     await releaseRenderForRetry(deps, key, log)
     return craftWaitOrFallback(run, err, false)
   }
-  return craftWaiting(run, STUDIO_CHECK_IN_DELAY_SECONDS)
+  return craftWaiting(run, STUDIO_CHECK_IN_DELAY_SECONDS, true)
 }
 
 function classicJob(message: JobMessage): DeferResult {
@@ -830,12 +836,12 @@ function classicJob(message: JobMessage): DeferResult {
   }
 }
 
-function craftWaiting(run: CraftRun, delaySeconds: number): DeferResult {
+function craftWaiting(run: CraftRun, delaySeconds: number, accepted: boolean): DeferResult {
   const deferrals = (run.message.deferrals ?? 0) + 1
   return {
     action: 'defer',
     delaySeconds,
-    message: deferredMessage(run.message, { pipeline: CRAFT_PIPELINE }, deferrals),
+    message: deferredMessage(run.message, { pipeline: CRAFT_PIPELINE }, deferrals, accepted),
   }
 }
 
@@ -864,6 +870,7 @@ async function craftWaitOrFallback(
   return craftWaiting(
     run,
     message.priority ? PRIORITY_BUSY_RETRY_DELAY_SECONDS : STUDIO_CHECK_IN_DELAY_SECONDS,
+    submitted,
   )
 }
 

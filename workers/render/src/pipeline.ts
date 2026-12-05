@@ -2,7 +2,11 @@ import { reelPipelineSchema, type ReelPipelineId, type Source } from '@reelset/c
 import { studioCapExceeded } from './alerts'
 import { CRAFT_PIPELINE } from './craft'
 
-export type PipelineMessage = { pipeline?: ReelPipelineId; deferrals?: number }
+export type PipelineMessage = {
+  pipeline?: ReelPipelineId
+  deferrals?: number
+  accepted?: boolean
+}
 export type PipelineItem = { source: Source | null }
 /** The newest done render of the item; a null pipeline is a classic render from before versions existed. */
 export type LatestRender = { pipeline: string | null } | null
@@ -47,8 +51,9 @@ export function requestedPipeline(
 
 /**
  * A craft message that was deferred before: routing does not re-resolve the profile or re-judge
- * the cap for it. Whether the box took the job is the render row's call, and a job that was never
- * submitted has both gates run again right before the submit.
+ * the cap for it. Whether the box took the job is the message's `accepted` mark (set only after a
+ * 202/409), never the render row; a job the box has not taken has both gates run again right
+ * before the submit.
  */
 export function isCheckIn(message: PipelineMessage): boolean {
   return message.pipeline === CRAFT_PIPELINE && (message.deferrals ?? 0) > 0

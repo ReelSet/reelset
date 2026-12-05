@@ -1,5 +1,6 @@
 import ts from 'typescript'
 import { DISPLAY_WORDS } from './display-words'
+import { isEnglishWord } from './english'
 import { parseScene } from './safety'
 
 export type HonestyFact = string | Record<string, unknown>
@@ -300,11 +301,13 @@ function acronymOk(token: string, corpus: Corpus, allow: Set<string>): boolean {
   if (allow.has(token) || GENERIC.has(token)) return true
   if (corpus.words.has(lower) || corpus.words.has(lower.replace(/s$/, ''))) return true
   if (DISPLAY_WORDS.has(lower) || DISPLAY_WORDS.has(stem(lower))) return true
+  if (isEnglishWord(lower)) return true
   const st = stem(lower)
   if (st.length >= 4 && corpus.stems.has(st)) return true
   return corpus.initials.has(lower)
 }
 
+const isCounter = (n: string) => /^(?:\d|10)$/.test(n)
 const isYear = (n: string) => /^\d{4}$/.test(n) && Number(n) >= 1900 && Number(n) <= 2099
 
 function isHexDump(s: string): boolean {
@@ -430,7 +433,12 @@ export function checkHonesty(code: string, ctx: HonestyContext): HonestyFlag[] {
       if (suffix !== undefined && !DISPLAY_SUFFIX.has(suffix.toLowerCase())) continue
       const norm = m[0].replace(/,/g, '')
       const year = isYear(norm)
-      if (!year && (sample || /^0\d$/.test(norm))) continue
+      const start = m.index ?? 0
+      const unit =
+        suffix !== undefined ||
+        /^\s*(?:%|percent\b|out of\b)/i.test(text.slice(end)) ||
+        /[$€£]\s*$/.test(text.slice(0, start))
+      if (!year && (sample || /^0\d$/.test(norm) || (isCounter(norm) && !unit))) continue
       if (!corpus.numbers.has(norm)) flag(norm, year ? 'year' : 'number', node)
     }
   }
@@ -476,7 +484,12 @@ export function checkHonesty(code: string, ctx: HonestyContext): HonestyFlag[] {
       if ((child || yearArray) && !inType(n)) {
         const norm = n.text
         const year = isYear(norm)
-        if ((year || !inSample(n)) && !/^0\d$/.test(norm) && !corpus.numbers.has(norm)) {
+        if (
+          (year || !inSample(n)) &&
+          !/^0\d$/.test(norm) &&
+          !isCounter(norm) &&
+          !corpus.numbers.has(norm)
+        ) {
           flag(norm, year ? 'year' : 'number', n)
         }
       } else if (shownYearLiteral(n) && !skipped(n) && !corpus.numbers.has(n.text)) {
