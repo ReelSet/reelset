@@ -13,9 +13,9 @@ export function SettingValueInput({ field, text }: { field: SettingField; text: 
     return (
       <select
         name="value"
-        aria-label={field.def.key}
+        aria-label={field.label}
         defaultValue={text}
-        className={`${input} w-48 font-mono text-xs`}
+        className={`${input} max-w-full w-48 font-mono text-xs`}
       >
         {options.map((option) => (
           <option key={option} value={option}>
@@ -30,10 +30,10 @@ export function SettingValueInput({ field, text }: { field: SettingField; text: 
     return (
       <textarea
         name="value"
-        aria-label={field.def.key}
+        aria-label={field.label}
         defaultValue={text}
         rows={rows}
-        className={`${input} w-96 font-mono text-xs`}
+        className={`${input} max-w-full w-96 font-mono text-xs`}
       />
     )
   }
@@ -41,20 +41,20 @@ export function SettingValueInput({ field, text }: { field: SettingField; text: 
     return (
       <input
         name="value"
-        aria-label={field.def.key}
+        aria-label={field.label}
         defaultValue={text}
         type="text"
-        className={`${input} w-96`}
+        className={`${input} max-w-full w-96`}
       />
     )
   }
   return (
     <input
       name="value"
-      aria-label={field.def.key}
+      aria-label={field.label}
       defaultValue={text}
       inputMode="decimal"
-      className={`${input} w-32`}
+      className={`${input} max-w-full w-32`}
     />
   )
 }

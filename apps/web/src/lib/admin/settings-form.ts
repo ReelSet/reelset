@@ -11,7 +11,12 @@ import {
 
 export type SettingKind = 'number' | 'list' | 'enum' | 'boolean' | 'string'
 
-type SettingFieldBase = { name: keyof typeof SETTINGS; def: SettingDef<unknown>; hint: string }
+type SettingFieldBase = {
+  name: keyof typeof SETTINGS
+  def: SettingDef<unknown>
+  label: string
+  hint: string
+}
 
 export type SettingField = SettingFieldBase &
   (
@@ -57,11 +62,11 @@ const HINTS: Record<string, string> = {
   image_vet_model: `Vets up to 6 images per item; ${MODEL_PRICES}`,
   ask_model: `Answers Ask questions from the next request; ${MODEL_PRICES}`,
   render_upgrade_enabled: 'Re-render older reels when a newer template ships',
-  show_view_count: 'Show the view count on reels once it reaches view_count_threshold',
+  show_view_count: 'Show the view count on reels once it reaches the minimum',
   view_count_threshold: 'Minimum views before the count is shown (0 = always)',
-  show_like_count: 'Show the like count on reels once it reaches like_count_threshold',
+  show_like_count: 'Show the like count on reels once it reaches the minimum',
   like_count_threshold: 'Minimum likes before the count is shown (0 = always, shows 0)',
-  show_save_count: 'Show the save count on reels once it reaches save_count_threshold',
+  show_save_count: 'Show the save count on reels once it reaches the minimum',
   save_count_threshold: 'Minimum saves before the count is shown (0 = always)',
   notify_signups: 'Email the admin address once for every new user signup',
   admin_time_zone: 'Time zone for times in admin emails (IANA name, e.g. Asia/Kolkata)',
@@ -76,18 +81,77 @@ const HINTS: Record<string, string> = {
   instagram_publisher:
     'How reels reach Instagram: unofficial = the instagrapi login on the render box; official = the Meta API with the access token saved on the Instagram admin page',
   reel_pipeline:
-    'Version used for new reels. studio-craft needs the profile below to resolve, otherwise the save is refused; a craft reel that cannot be made waits and retries, it never becomes classic; classic is only the rollback value',
+    'Version used for new reels. studio-craft needs the active profile to resolve, otherwise the save is refused; a craft reel that cannot be made waits and retries, it never becomes classic; classic is only the rollback value',
   craft_profile_name:
-    'Which craft profile (recipe) new craft renders use. Activate versions on the Craft tab',
+    'Which craft profile (recipe) new craft renders use. Activate versions on the Reel version tab',
   studio_daily_spend_cap_usd:
     'Craft (studio) LLM spend cap per UTC day, USD; over it, craft reels wait for the next UTC day (never classic)',
+  feed_min_template:
+    'Reels rendered with an older template than this stay out of the feed (0 = show every reel)',
+  papers_hf_limit: 'Hugging Face daily papers fetched per run, 1 to 100',
+  papers_arxiv_categories: 'arXiv categories to pull, one per line (for example cs.AI)',
+  papers_arxiv_per_category: 'Newest arXiv papers fetched per category, 0 to 50',
+  papers_max_age_days: 'Only papers published within this many days, 1 to 30',
+  scrape_daily_spend_cap_usd:
+    'Paid Firecrawl fallback for pages that cannot be read directly; spend cap per UTC day, USD',
+  tts_aura_speaker: 'Aura 2 speaker, used only when the narration voice engine is aura2',
+  pipeline_paused:
+    'Set by the pipeline itself when a provider quota or billing error pauses LLM stages; not meant to be edited by hand',
   instagram_ai_label:
     "Official publisher only: mark each reel with Instagram's AI-generated label (is_ai_generated)",
 }
 
+const LABELS: Record<string, string> = {
+  daily_reel_cap: 'Reels per day',
+  render_max_in_flight: 'Renders at once',
+  min_item_score: 'Minimum item score',
+  feed_min_template: 'Oldest template in the feed',
+  reel_retention_days: 'Keep reels for (days)',
+  pipeline_daily_spend_cap_usd: 'Pipeline daily budget (USD)',
+  ask_daily_spend_cap_usd: 'Ask daily budget (USD)',
+  scrape_daily_spend_cap_usd: 'Page scraping daily budget (USD)',
+  ask_hourly_limit_per_user: 'Questions per user per hour',
+  reddit_subreddits: 'Subreddits',
+  youtube_search_queries: 'YouTube searches',
+  youtube_max_age_days: 'YouTube video max age (days)',
+  youtube_results_per_query: 'Results per YouTube search',
+  news_feeds: 'News feeds',
+  papers_hf_limit: 'Hugging Face papers per run',
+  papers_arxiv_categories: 'arXiv categories',
+  papers_arxiv_per_category: 'arXiv papers per category',
+  papers_max_age_days: 'Paper max age (days)',
+  tts_provider: 'Narration voice engine',
+  tts_aura_speaker: 'Aura speaker',
+  tts_chatterbox_voice: 'Chatterbox voice',
+  script_model: 'Script model',
+  script_effort: 'Script thinking depth',
+  image_vet_model: 'Image check model',
+  ask_model: 'Ask model',
+  render_upgrade_enabled: 'Re-render older reels',
+  show_view_count: 'Show view count',
+  view_count_threshold: 'Minimum views',
+  show_like_count: 'Show like count',
+  like_count_threshold: 'Minimum likes',
+  show_save_count: 'Show save count',
+  save_count_threshold: 'Minimum saves',
+  notify_signups: 'Email me on new signups',
+  admin_time_zone: 'Admin email time zone',
+  admin_email: 'Admin email',
+  monthly_free_credits: 'Free credits per month',
+  reel_credit_cost: 'Credits per reel',
+  instagram_auto_post: 'Auto post to Instagram',
+  instagram_auto_post_gate: 'Only auto post gate-approved reels',
+  instagram_publisher: 'Publishing method',
+  instagram_ai_label: 'AI-generated label',
+  reel_pipeline: 'Reel version',
+  craft_profile_name: 'Craft profile',
+  studio_daily_spend_cap_usd: 'Daily craft budget (USD)',
+  pipeline_paused: 'Pipeline pause',
+}
+
 function settingField(name: keyof typeof SETTINGS): SettingField {
   const def = SETTINGS[name] as SettingDef<unknown>
-  const base = { name, def, hint: HINTS[def.key] ?? '' }
+  const base = { name, def, label: LABELS[def.key] ?? def.key, hint: HINTS[def.key] ?? '' }
   const options = settingEnumOptions(def)
   if (options) return { ...base, kind: 'enum', options }
   if (typeof def.default === 'boolean') return { ...base, kind: 'boolean' }

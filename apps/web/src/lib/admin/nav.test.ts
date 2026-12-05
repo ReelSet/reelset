@@ -87,3 +87,16 @@ describe('activeTabHref', () => {
     expect(activeTabHref('/admin/spend', tabs)).toBeNull()
   })
 })
+
+describe('settings tabs', () => {
+  it('opens on the reel version and labels the director as classic', () => {
+    expect(SETTINGS_TABS.map((t) => t.label)).toEqual([
+      'Reel version',
+      'General',
+      'Gate',
+      'Director (classic)',
+    ])
+    expect(group('settings').href).toBe(ADMIN_ROUTES.reelVersion)
+    expect(isGroupActive(ADMIN_ROUTES.reelVersion, group('settings'))).toBe(true)
+  })
+})

@@ -1,13 +1,15 @@
+import { CollapsedSection, SettingsSectionCard } from '@/components/admin/settings/SettingsSections'
+import { SettingsNav } from '@/components/admin/settings/SettingsNav'
+import { Flash, Toolbar } from '@/components/admin/ui'
 import { ADMIN_ROUTES } from '@/lib/admin/nav'
-import { formatSettingInput, settingFields } from '@/lib/admin/settings-form'
-import { Flash, Section, Table, Toolbar, buttonPrimary, td, th } from '@/components/admin/ui'
-import { SettingValueInput } from '@/components/admin/SettingValueInput'
-import { SubmitButton } from '@/components/admin/SubmitButton'
-import { saveSettingAction } from '@/app/admin/actions'
+import { settingFields } from '@/lib/admin/settings-form'
+import { groupSettingFields } from '@/lib/admin/settings-groups'
 import { assertAdmin } from '@/server/admin/guard'
 import { currentSettings } from '@/server/admin/queries'
 import { getDb } from '@/server/db'
 import { routeLog } from '@/server/logger'
+
+export const metadata = { title: 'General settings' }
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> }
 
@@ -15,43 +17,26 @@ export default async function SettingsPage({ searchParams }: Props) {
   await assertAdmin()
   const sp = await searchParams
   const values = await currentSettings(getDb(), routeLog('admin/settings'))
+  const sections = groupSettingFields(settingFields())
+  const open = sections.filter((section) => !section.collapsed)
+  const collapsed = sections.filter((section) => section.collapsed)
+  const props = { values, returnTo: ADMIN_ROUTES.settings }
 
   return (
     <div>
-      <Toolbar hint="Runtime knobs read by ingest, render and the web app. Changes apply on the next run." />
+      <Toolbar hint="Runtime knobs read by ingest, render and the web app. Each setting saves on its own and applies on the next run." />
       <Flash value={sp.flash} />
-      <Section title="All settings">
-        <Table>
-          <thead>
-            <tr>
-              <th className={th}>Key</th>
-              <th className={th}>Value</th>
-              <th className={th}>Notes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {settingFields().map((field) => {
-              const text = formatSettingInput(field.kind, values.get(field.def.key))
-              return (
-                <tr key={field.def.key}>
-                  <td className={`${td} font-mono`}>{field.def.key}</td>
-                  <td className={td}>
-                    <form action={saveSettingAction} className="flex items-start gap-2">
-                      <input type="hidden" name="name" value={field.name} />
-                      <input type="hidden" name="returnTo" value={ADMIN_ROUTES.settings} />
-                      <SettingValueInput field={field} text={text} />
-                      <SubmitButton className={buttonPrimary} pendingLabel="Saving">
-                        Save
-                      </SubmitButton>
-                    </form>
-                  </td>
-                  <td className={`${td} text-faint`}>{field.hint}</td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </Table>
-      </Section>
+      <div className="lg:grid lg:grid-cols-[10.5rem_minmax(0,1fr)] lg:gap-10">
+        <SettingsNav sections={open} />
+        <div className="min-w-0">
+          {open.map((section) => (
+            <SettingsSectionCard key={section.id} section={section} {...props} />
+          ))}
+          {collapsed.map((section) => (
+            <CollapsedSection key={section.id} section={section} {...props} />
+          ))}
+        </div>
+      </div>
     </div>
   )
 }

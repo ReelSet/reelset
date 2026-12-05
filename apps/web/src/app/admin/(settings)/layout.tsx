@@ -5,7 +5,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   return (
     <GroupShell
       title="Settings"
-      description="Runtime knobs and the director that writes each reel."
+      description="Which reel version is live, and the knobs behind it."
       tabs={SETTINGS_TABS}
     >
       {children}

@@ -1,10 +1,6 @@
-import {
-  activateProfileAction,
-  rollbackProfileAction,
-  setModelEnabledAction,
-} from '@/app/admin/craft-actions'
+import { setModelEnabledAction } from '@/app/admin/craft-actions'
 import { SubmitButton } from '@/components/admin/SubmitButton'
-import { Empty, Status, Table, button, td, th } from '@/components/admin/ui'
+import { Empty, Table, button, td, th } from '@/components/admin/ui'
 import { fmtDate } from '@/lib/admin/format'
 import { ADMIN_ROUTES } from '@/lib/admin/nav'
 import type { CraftOverview } from '@/server/admin/craft'
@@ -17,77 +13,8 @@ function Hidden({ values }: { values: Record<string, string> }) {
       {Object.entries(values).map(([name, value]) => (
         <input key={name} type="hidden" name={name} value={value} />
       ))}
-      <input type="hidden" name="returnTo" value={ADMIN_ROUTES.craft} />
+      <input type="hidden" name="returnTo" value={ADMIN_ROUTES.reelVersion} />
     </>
-  )
-}
-
-export function ProfilesTable({
-  profiles,
-  tz,
-}: {
-  profiles: CraftOverview['profiles']
-  tz: string
-}) {
-  if (profiles.length === 0) {
-    return <Empty>No profiles yet. Push a draft with lab/scripts/craft-push.ts.</Empty>
-  }
-  return (
-    <Table>
-      <thead>
-        <tr>
-          <th className={th}>Profile</th>
-          <th className={th}>Status</th>
-          <th className={th}>Created</th>
-          <th className={th}>Activated</th>
-          <th className={th} />
-        </tr>
-      </thead>
-      <tbody>
-        {profiles.map((p) => (
-          <tr key={`${p.name}@${p.version}`}>
-            <td className={`${td} font-mono`}>
-              {p.name}@{p.version}
-            </td>
-            <td className={td}>
-              <Status value={p.status} />
-            </td>
-            <td className={`${td} text-muted`}>{fmtDate(p.createdAt, tz)}</td>
-            <td className={`${td} text-muted`}>
-              {p.activatedAt ? fmtDate(p.activatedAt, tz) : '-'}
-            </td>
-            <td className={td}>
-              <div className="flex gap-1.5">
-                {p.status !== 'active' ? (
-                  <form action={activateProfileAction}>
-                    <Hidden values={{ name: p.name, version: String(p.version) }} />
-                    <SubmitButton
-                      className={button}
-                      pendingLabel="Checking"
-                      confirm={`Activate ${p.name}@${p.version}? New craft renders use it from the next job.`}
-                    >
-                      Activate
-                    </SubmitButton>
-                  </form>
-                ) : null}
-                {p.rollbackTo !== null ? (
-                  <form action={rollbackProfileAction}>
-                    <Hidden values={{ name: p.name }} />
-                    <SubmitButton
-                      className={button}
-                      pendingLabel="Rolling back"
-                      confirm={`Roll ${p.name} back to version ${p.rollbackTo}?`}
-                    >
-                      Roll back to {p.rollbackTo}
-                    </SubmitButton>
-                  </form>
-                ) : null}
-              </div>
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </Table>
   )
 }
 

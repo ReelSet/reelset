@@ -13,6 +13,7 @@ export const ADMIN_ROUTES = {
   generate: '/admin/generate',
   instagram: '/admin/instagram',
   instagramInsights: '/admin/instagram/insights',
+  reelVersion: '/admin/reel-version',
   settings: '/admin/settings',
   director: '/admin/director',
   gateSettings: '/admin/gate-settings',
@@ -56,10 +57,10 @@ export const INSTAGRAM_TABS: readonly AdminTab[] = [
 ]
 
 export const SETTINGS_TABS: readonly AdminTab[] = [
+  { href: ADMIN_ROUTES.reelVersion, label: 'Reel version' },
   { href: ADMIN_ROUTES.settings, label: 'General' },
-  { href: ADMIN_ROUTES.director, label: 'Director' },
   { href: ADMIN_ROUTES.gateSettings, label: 'Gate' },
-  { href: ADMIN_ROUTES.craft, label: 'Craft' },
+  { href: ADMIN_ROUTES.director, label: 'Director (classic)' },
 ]
 
 export const NAV_GROUPS: readonly NavGroup[] = [
@@ -103,7 +104,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     section: 'Configure',
     label: 'Settings',
     icon: 'settings',
-    href: ADMIN_ROUTES.settings,
+    href: ADMIN_ROUTES.reelVersion,
     tabs: SETTINGS_TABS,
   },
 ]
