@@ -64,10 +64,12 @@ npx wrangler versions deploy "$new@100%" -y --message "promote $new"
 log "promoted $new"
 
 # Workers Cache is per version, so the new version starts cold. Fill it for the pages people land
-# on; this reaches the CI runner's region, other regions fill on their first visit.
+# on, asking for compression like browsers (the cache keeps one copy per encoding). This reaches
+# the CI runner's region; other regions fill on their first visit.
 reels=$(curl -s "$BASE/sitemap.xml" | grep -o "$BASE/r/[^<]*" | head -30 || true)
 warmed=0
 for url in "$BASE/" "$BASE/t" $reels; do
-  curl -s -o /dev/null -H 'accept: text/html' "$url" && warmed=$((warmed + 1)) || true
+  curl -s -o /dev/null -H 'accept: text/html' -H 'accept-encoding: gzip, deflate, br, zstd' "$url" &&
+    warmed=$((warmed + 1)) || true
 done
 log "warmed $warmed cache entries"
