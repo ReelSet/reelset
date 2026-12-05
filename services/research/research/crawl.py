@@ -4,6 +4,7 @@ import logging
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
+from research.clean import clean_markdown
 from research.safety import UnsafeUrl, assert_public_url
 
 log = logging.getLogger('research.crawl')
@@ -123,7 +124,7 @@ def _is_text(content_type: str) -> bool:
 def _to_text(markdown: str | bytes, max_chars: int) -> str:
     if isinstance(markdown, bytes):
         markdown = markdown[:MAX_PAGE_BYTES].decode('utf-8', errors='replace')
-    return markdown[: min(max_chars, MAX_PAGE_BYTES)].strip()
+    return clean_markdown(markdown)[: min(max_chars, MAX_PAGE_BYTES)].strip()
 
 
 async def fetch_page(url: str, *, max_chars: int = 20000, timeout_s: float = 20) -> Page | None:

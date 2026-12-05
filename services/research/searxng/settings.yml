@@ -21,3 +21,18 @@ server:
   limiter: false
   public_instance: false
   image_proxy: false
+
+# Several general engines, so one engine's CAPTCHA or rate limit does not empty the results.
+engines:
+  - name: brave
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: startpage
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: qwant
+    disabled: false

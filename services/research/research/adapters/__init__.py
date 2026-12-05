@@ -4,7 +4,7 @@ import os
 from urllib.parse import urlsplit
 
 from research.adapters.article import gather_article
-from research.adapters.base import Material
+from research.adapters.base import MAX_MATERIAL_CHARS, Material
 from research.adapters.discussion import gather_discussion
 from research.adapters.github import gather_github, repo_url
 from research.config import Settings
@@ -22,6 +22,7 @@ __all__ = [
     'without_article',
 ]
 
+DUMP_COMMENTS = 200
 _SKIP_HOSTS = ('github.com', 'reddit.com', 'news.ycombinator.com')
 
 
@@ -82,31 +83,47 @@ def _keep(results: list, mention_id: str) -> list[Material]:
     return out
 
 
-async def _github(m: MentionIn, settings: Settings) -> list[Material]:
+async def _github(m: MentionIn, settings: Settings, page_chars: int) -> list[Material]:
     token = settings.github_token or os.environ.get('GITHUB_TOKEN') or None
-    return await gather_github(m, token=token)
+    return await gather_github(m, token=token, max_chars=page_chars)
 
 
 def _as_repo(m: MentionIn, repo: str) -> MentionIn:
     return m.model_copy(update={'source': 'github', 'url': repo, 'linked_url': None})
 
 
-async def gather(m: MentionIn, settings: Settings) -> list[Material]:
+async def gather(
+    m: MentionIn, settings: Settings, page_chars: int = MAX_MATERIAL_CHARS
+) -> list[Material]:
+    """Every material for one mention. `page_chars` caps each page, readme or thread: above the
+    default it is the dump mode, which also reads more of a discussion."""
+    dump = page_chars > MAX_MATERIAL_CHARS
     if m.source == 'github':
-        return await _github(m, settings)
+        return await _github(m, settings, page_chars)
     repo = _linked_repo(m)
     if m.source in ('hn', 'reddit'):
-        jobs = [gather_discussion(m)]
+        jobs = [
+            gather_discussion(
+                m,
+                max_comments=DUMP_COMMENTS if dump else 60,
+                max_chars=page_chars if dump else 12000,
+            )
+        ]
         if repo:
-            jobs.append(_github(_as_repo(m, repo), settings))
+            jobs.append(_github(_as_repo(m, repo), settings, page_chars))
         elif _linked_article(m):
-            jobs.append(gather_article(m))
+            jobs.append(gather_article(m, max_chars=page_chars))
         return _keep(await asyncio.gather(*jobs, return_exceptions=True), m.id)
     if repo:
         return _keep(
-            await asyncio.gather(_github(_as_repo(m, repo), settings), return_exceptions=True),
+            await asyncio.gather(
+                _github(_as_repo(m, repo), settings, page_chars), return_exceptions=True
+            ),
             m.id,
         )
     if m.source != 'news' and not m.linked_url:
         m = m.model_copy(update={'linked_url': m.url})
-    return _keep(await asyncio.gather(gather_article(m), return_exceptions=True), m.id)
+    return _keep(
+        await asyncio.gather(gather_article(m, max_chars=page_chars), return_exceptions=True),
+        m.id,
+    )

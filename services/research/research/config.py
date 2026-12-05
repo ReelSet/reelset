@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 DEFAULT_SEARXNG_URL = 'http://searxng:8080'
 DEFAULT_MODEL = 'claude-haiku-5-5'
@@ -14,12 +15,40 @@ MAX_BUDGET_USD = 1.0
 MAX_SEARCHES_CEILING = 8
 MAX_PAGES_CEILING = 20
 MIN_TARGET_CHARS = 2_000
-MAX_TARGET_CHARS = 30_000
+MAX_TARGET_CHARS = 300_000
 
 DEFAULT_MAX_USD = 0.15
 DEFAULT_MAX_SEARCHES = 4
 DEFAULT_MAX_PAGES = 8
 DEFAULT_TARGET_CHARS = 12_000
+# dump mode: one page, thread or readme may be this long, up to target_chars in all
+DUMP_PAGE_CHARS = 40_000
+
+MAX_REQUEST_QUERIES = 8
+MAX_QUERY_CHARS = 200
+
+AUTHORITY_HOSTS: tuple[str, ...] = (
+    'nist.gov',
+    'nsa.gov',
+    'cisa.gov',
+    'wikipedia.org',
+    'cloudflare.com',
+    'ibm.com',
+    'arxiv.org',
+)
+AUTHORITY_SUFFIXES: tuple[str, ...] = ('.gov', '.edu')
+
+
+def is_authority(url: str) -> bool:
+    try:
+        host = (urlsplit(url).hostname or '').lower().rstrip('.')
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host.endswith(AUTHORITY_SUFFIXES):
+        return True
+    return any(host == h or host.endswith('.' + h) for h in AUTHORITY_HOSTS)
 
 
 def _positive_int(raw: str | None, default: int) -> int:

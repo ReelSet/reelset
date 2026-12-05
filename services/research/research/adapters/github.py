@@ -85,9 +85,16 @@ def _web_url(value: object, fallback: str) -> str:
 
 
 class _Api:
-    def __init__(self, client: httpx.AsyncClient, token: str | None, mention_id: str):
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        token: str | None,
+        mention_id: str,
+        limit: int = MAX_MATERIAL_CHARS,
+    ):
         self.client = client
         self.mention_id = mention_id
+        self.limit = limit
         self.headers = {
             'Accept': 'application/vnd.github+json',
             'X-GitHub-Api-Version': API_VERSION,
@@ -135,7 +142,7 @@ class _Api:
 
 async def _readme(api: _Api, owner: str, repo: str) -> list[Material]:
     text = await api.text(f'/repos/{owner}/{repo}/readme')
-    body = _text(text, MAX_MATERIAL_CHARS)
+    body = _text(text, api.limit)
     if not body:
         return []
     return [Material(f'{WEB}/{owner}/{repo}#readme', f'{owner}/{repo} README', body, 'readme')]
@@ -147,12 +154,12 @@ async def _release(api: _Api, owner: str, repo: str) -> list[Material]:
         return []
     tag = _text(data.get('tag_name'), 100)
     name = _text(data.get('name'), 200)
-    notes = _text(data.get('body'), MAX_MATERIAL_CHARS)
+    notes = _text(data.get('body'), api.limit)
     if not (tag and notes):
         return []
     heading = f'{tag} {name}'.strip() if name and name != tag else tag
     url = _web_url(data.get('html_url'), f'{WEB}/{owner}/{repo}/releases')
-    text = f'{heading}\n\n{notes}'[:MAX_MATERIAL_CHARS]
+    text = f'{heading}\n\n{notes}'[:api.limit]
     return [Material(url, f'{owner}/{repo} release {tag}', text, 'release')]
 
 
@@ -168,7 +175,7 @@ async def _repo_files(api: _Api, owner: str, repo: str) -> list[Material]:
     out: list[Material] = []
     if changelog:
         text = await api.text(f'/repos/{owner}/{repo}/contents/{changelog["name"]}')
-        body = _text(text, MAX_MATERIAL_CHARS)
+        body = _text(text, api.limit)
         if body:
             url = _web_url(changelog.get('html_url'), f'{WEB}/{owner}/{repo}')
             out.append(Material(url, f'{owner}/{repo} {changelog["name"]}', body, 'readme'))
@@ -183,7 +190,7 @@ async def _repo_files(api: _Api, owner: str, repo: str) -> list[Material]:
             url = _web_url(docs.get('html_url'), f'{WEB}/{owner}/{repo}')
             text = 'docs/ contains:\n' + '\n'.join(names[:DOCS_INDEX_ENTRIES])
             out.append(
-                Material(url, f'{owner}/{repo} docs index', text[:MAX_MATERIAL_CHARS], 'readme')
+                Material(url, f'{owner}/{repo} docs index', text[:api.limit], 'readme')
             )
     return out
 
@@ -214,7 +221,7 @@ async def _issue(api: _Api, owner: str, repo: str, issue: dict) -> list[Material
         Material(
             _web_url(issue.get('html_url'), fallback),
             f'{owner}/{repo}#{number}: {title}',
-            '\n\n'.join(line for line in lines if line)[:MAX_MATERIAL_CHARS],
+            '\n\n'.join(line for line in lines if line)[:api.limit],
             'issue',
         )
     ]
@@ -266,6 +273,7 @@ async def gather_github(
     *,
     token: str | None,
     max_issues: int = 6,
+    max_chars: int = MAX_MATERIAL_CHARS,
     client: httpx.AsyncClient | None = None,
 ) -> list[Material]:
     target = _repo_of(m)
@@ -276,7 +284,7 @@ async def gather_github(
     own = client is None
     http = client or httpx.AsyncClient(timeout=TIMEOUT_S, follow_redirects=False)
     try:
-        api = _Api(http, token, m.id)
+        api = _Api(http, token, m.id, max_chars)
         results = await asyncio.gather(
             _readme(api, owner, repo),
             _release(api, owner, repo),

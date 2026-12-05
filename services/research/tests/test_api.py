@@ -151,7 +151,7 @@ def mention(**over) -> dict:
         {'maxPages': -1},
         {'maxPages': 21},
         {'targetChars': 1999},
-        {'targetChars': 30001},
+        {'targetChars': 300001},
     ],
 )
 async def test_budget_out_of_range_rejected(make_client, budget):
@@ -220,3 +220,10 @@ async def test_app_applies_job_timeout(make_client):
     r = await client.post('/v1/dossier', json=request_body(), headers=AUTH)
     job = await wait_for(client, r.json()['jobId'], 'failed')
     assert job['error'] == 'timeout' and job['dossier'] is None
+
+
+async def test_queries_bounds(make_client):
+    client = make_client()
+    for queries in ([f'query {i}' for i in range(9)], ['x' * 201]):
+        body = request_body(queries=queries)
+        assert (await client.post('/v1/dossier', json=body, headers=AUTH)).status_code == 422

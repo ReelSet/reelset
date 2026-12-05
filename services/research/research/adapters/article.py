@@ -8,13 +8,13 @@ from research.models import MentionIn
 log = logging.getLogger('research.article')
 
 
-async def gather_article(m: MentionIn) -> list[Material]:
+async def gather_article(m: MentionIn, *, max_chars: int = MAX_MATERIAL_CHARS) -> list[Material]:
     url = m.linked_url or (m.url if m.source == 'news' else None)
     if not url:
         return []
     host = urlsplit(url).hostname or ''
     try:
-        page = await fetch_page(url, max_chars=MAX_MATERIAL_CHARS)
+        page = await fetch_page(url, max_chars=max_chars)
     except Exception as err:
         log.warning(
             'article fetch failed',
@@ -25,4 +25,4 @@ async def gather_article(m: MentionIn) -> list[Material]:
         log.info('article not fetched', extra={'mention': m.id, 'host': host})
         return []
     log.info('article gathered', extra={'mention': m.id, 'host': host, 'chars': len(page.text)})
-    return [Material(page.url, page.title or m.title, page.text[:MAX_MATERIAL_CHARS], 'article')]
+    return [Material(page.url, page.title or m.title, page.text[:max_chars], 'article')]

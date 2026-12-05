@@ -377,7 +377,7 @@ def stubs(monkeypatch):
         calls['discussion'].append(m.id)
         return [Material('d', 'd', 'd', 'comments')]
 
-    async def article(m):
+    async def article(m, **kw):
         calls['article'].append(m.linked_url)
         return [Material('a', 'a', 'a', 'article')]
 
@@ -452,7 +452,7 @@ async def test_reddit_self_link_not_refetched(stubs):
 
 
 async def test_failures_are_dropped(monkeypatch, stubs):
-    async def boom(m):
+    async def boom(m, **kw):
         raise RuntimeError('x')
 
     monkeypatch.setattr(adapters, 'gather_article', boom)
@@ -470,7 +470,7 @@ async def test_failures_are_dropped(monkeypatch, stubs):
 async def test_cancellation_propagates(monkeypatch, stubs):
     import asyncio
 
-    async def cancelled(m):
+    async def cancelled(m, **kw):
         raise asyncio.CancelledError
 
     monkeypatch.setattr(adapters, 'gather_article', cancelled)

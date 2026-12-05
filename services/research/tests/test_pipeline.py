@@ -86,9 +86,14 @@ class Fakes:
         self.gathered: list[str] = []
         self.searched: list[tuple[str, dict]] = []
         self.fetched: list[str] = []
+        self.fetch_kwargs: list[dict] = []
+        self.page_chars = 0
 
-    async def gather(self, m: MentionIn, settings: Settings) -> list[Material]:
+    async def gather(
+        self, m: MentionIn, settings: Settings, page_chars: int = 8000
+    ) -> list[Material]:
         assert settings is SETTINGS
+        self.page_chars = page_chars
         self.gathered.append(m.id)
         got = self.materials.get(m.id, [])
         if isinstance(got, BaseException):
@@ -107,6 +112,7 @@ class Fakes:
 
     async def fetch_page(self, url: str, **kw) -> Page | None:
         self.fetched.append(url)
+        self.fetch_kwargs.append(kw)
         if url in self.hang:
             await asyncio.Event().wait()
         if url in self.broken_pages:
@@ -128,7 +134,7 @@ def hit(url: str) -> SearchHit:
     return SearchHit(title=f'hit {url}', url=url, snippet='snippet')
 
 
-def make_req(mentions=None, **budget) -> DossierRequest:
+def make_req(mentions=None, mode='hybrid', **budget) -> DossierRequest:
     if mentions is None:
         mentions = [MentionIn(id='m1', source='hn', url=HN, title='Show HN: Bun')]
     return DossierRequest(
@@ -137,6 +143,7 @@ def make_req(mentions=None, **budget) -> DossierRequest:
         kind='discussion',
         canonical_url=HN,
         mentions=mentions,
+        mode=mode,
         budget=Budget(**budget),
     )
 
@@ -464,7 +471,7 @@ async def test_pipeline_end_to_end_with_real_wiring(monkeypatch):
         crawled.append(url)
         return crawl.Crawled(url, f'Title {url}', page_text(url), 'text/html', 200)
 
-    async def fake_gather(m, settings):
+    async def fake_gather(m, settings, **kw):
         return [thread_material()]
 
     monkeypatch.setattr(search_mod, '_transport', httpx.MockTransport(searx))
@@ -474,7 +481,7 @@ async def test_pipeline_end_to_end_with_real_wiring(monkeypatch):
 
     settings = make_settings(searxng_url='http://searx.test')
     app = create_app(main.build_run(settings), settings)
-    body = request_body(kind='discussion', canonicalUrl=HN, budget={'maxSearches': 1}, mentions=[
+    body = request_body(kind='discussion', canonicalUrl=HN, mode='hybrid', budget={'maxSearches': 1}, mentions=[
         {'id': 'm1', 'source': 'hn', 'url': HN, 'title': 'Show HN: Bun'},
     ])
     async with httpx.AsyncClient(
@@ -725,7 +732,7 @@ async def test_deep_reads_skip_denied_and_off_topic_but_not_the_items_own_link()
 async def test_linked_page_on_denied_host_is_not_crawled():
     seen: list[str | None] = []
 
-    async def gather(m: MentionIn, settings: Settings) -> list[Material]:
+    async def gather(m: MentionIn, settings: Settings, **kw) -> list[Material]:
         seen.append(m.linked_url)
         return [truss_material()]
 
@@ -742,7 +749,7 @@ async def test_linked_page_on_denied_host_is_not_crawled():
 async def test_items_own_linked_page_is_exempt_from_relevance_gate():
     seen: list[str | None] = []
 
-    async def gather(m: MentionIn, settings: Settings) -> list[Material]:
+    async def gather(m: MentionIn, settings: Settings, **kw) -> list[Material]:
         seen.append(m.linked_url)
         return [truss_material()]
 
@@ -754,3 +761,153 @@ async def test_items_own_linked_page_is_exempt_from_relevance_gate():
 
     assert seen == ['https://blog.example/p/123']
     assert not any('skipped' in w for w in job.warnings)
+
+
+class DumpLlm(FakeLlm):
+    """Counts the calls: dump mode asks the model for a plan only, never for findings."""
+
+    async def __call__(self, system, user, **kw):
+        self.kinds = getattr(self, 'kinds', [])
+        self.kinds.append('extract' if '<untrusted_source' in user and 'findings' in system else 'plan')
+        return await super().__call__(system, user, **kw)
+
+
+def long_material(kind: str, url: str, size: int) -> Material:
+    return Material(url, f'doc {kind}', ('word ' * size)[: size - 1] + 'x', kind)
+
+
+async def test_dump_returns_whole_documents_without_extraction():
+    llm = DumpLlm(plan={'questions': ['q?'], 'queries': ['q1'], 'deepReadUrls': []})
+    mats = [
+        long_material('comments', HN, 20_000),
+        long_material('article', 'https://blog.example.com/other', 30_000),
+    ]
+    fakes = Fakes(materials={'m1': mats}, hits={'q1': [hit('https://s.example/a')]}, llm=llm)
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(make_req(mode='dump', target_chars=300_000), ctx, fakes.deps())
+
+    assert fakes.page_chars == 40_000
+    assert all(kw['max_chars'] == 40_000 for kw in fakes.fetch_kwargs)
+    kinds = [d.kind for d in dossier.documents]
+    assert kinds == ['article', 'comments', 'search-page']
+    assert [len(d.text) for d in dossier.documents][:2] == [30_000, 20_000]
+    assert dossier.findings == [] and dossier.chunks == []
+    assert 'extract' not in getattr(llm, 'kinds', [])
+    assert {d.via for d in dossier.documents if d.kind == 'search-page'} == {'search'}
+    assert job.warnings == []
+
+
+async def test_dump_stops_at_the_budget_and_says_so():
+    mats = [
+        long_material('article', 'https://blog.example.com/a', 9_000),
+        long_material('comments', HN, 9_000),
+        long_material('issue', 'https://github.com/o/r/issues/1', 9_000),
+    ]
+    fakes = Fakes(materials={'m1': mats})
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(
+        make_req(mode='dump', target_chars=12_000, max_searches=0), ctx, fakes.deps()
+    )
+
+    assert [d.kind for d in dossier.documents] == ['article', 'comments']
+    assert [len(d.text) for d in dossier.documents] == [9_000, 3_000]
+    assert any('dump budget of 12000 chars reached' in w and 'left out' in w for w in job.warnings)
+
+
+async def test_hybrid_keeps_findings_and_adds_a_short_digest_of_primary_sources():
+    mats = [
+        long_material('comments', HN, 4_000),
+        long_material('article', 'https://blog.example.com/a', 12_000),
+        long_material('readme', 'https://github.com/o/r#readme', 12_000),
+        long_material('article', 'https://blog.example.com/c', 12_000),
+    ]
+    fakes = Fakes(materials={'m1': mats})
+    ctx, _ = make_ctx()
+
+    dossier = await run_pipeline(make_req(mode='hybrid', max_searches=0), ctx, fakes.deps())
+
+    assert fakes.page_chars == 8_000
+    assert dossier.findings
+    assert [d.kind for d in dossier.documents] == ['article', 'readme']
+    assert all(len(d.text) == 5_000 for d in dossier.documents)
+
+
+def test_request_mode_defaults_to_hybrid_and_rejects_unknown_values():
+    body = dict(item_id='i', title='t', kind='article', canonical_url='https://x.example/')
+    assert DossierRequest(**body).mode == 'hybrid'
+    with pytest.raises(ValueError):
+        DossierRequest(**body, mode='everything')
+
+
+async def test_dump_order_puts_the_discussion_before_changelog_and_added_pages():
+    mats = [
+        long_material('article', 'https://blog.example.com/a', 3_000),
+        long_material('readme', 'https://github.com/o/r/blob/main/CHANGELOG.md', 3_000),
+        long_material('readme', 'https://github.com/o/r#readme', 3_000),
+        long_material('comments', HN, 3_000),
+        long_material('issue', 'https://github.com/o/r/issues/1', 3_000),
+        long_material('release', 'https://github.com/o/r/releases/tag/v1', 3_000),
+    ]
+    fakes = Fakes(materials={'m1': mats})
+    ctx, _ = make_ctx()
+
+    dossier = await run_pipeline(
+        make_req(mode='dump', target_chars=100_000, max_searches=0), ctx, fakes.deps()
+    )
+
+    assert [d.kind for d in dossier.documents] == [
+        'article', 'comments', 'readme', 'release', 'issue', 'readme',
+    ]
+    assert dossier.documents[2].url.endswith('#readme')
+    assert dossier.documents[5].url.endswith('CHANGELOG.md')
+
+
+async def test_dump_leaves_out_a_document_instead_of_keeping_a_sliver():
+    mats = [
+        long_material('article', 'https://blog.example.com/a', 9_000),
+        long_material('comments', HN, 9_000),
+    ]
+    fakes = Fakes(materials={'m1': mats})
+    ctx, job = make_ctx()
+
+    dossier = await run_pipeline(
+        make_req(mode='dump', target_chars=10_000, max_searches=0), ctx, fakes.deps()
+    )
+
+    assert [d.kind for d in dossier.documents] == ['article']
+    assert any('1 document left out' in w for w in job.warnings)
+
+
+async def test_explicit_queries_skip_the_planner():
+    class NoModel:
+        async def __call__(self, *a, **k):
+            raise AssertionError('model must not be called')
+
+    q = 'how rsa encryption works'
+    fakes = Fakes(hits={q: [hit('https://s.example/a')]})
+    ctx, job = make_ctx()
+    req = make_req(mentions=[], mode='dump').model_copy(update={'queries': [q]})
+
+    dossier = await run_pipeline(req, ctx, fakes.deps(complete=NoModel()))
+
+    assert dossier.searches[0].query == q
+    assert dossier.plan.queries == [q]
+    assert [s for s, _ in fakes.searched] == [q]
+    assert job.cost_usd == 0
+
+
+async def test_authority_documents_rank_first_in_dump():
+    blog = 'https://random-blog.example.com/rsa'
+    nist = 'https://csrc.nist.gov/rsa'
+    q = 'how rsa encryption works'
+    fakes = Fakes(hits={q: [hit(blog), hit(nist)]})
+    ctx, _ = make_ctx()
+    req = make_req(mentions=[], mode='dump', target_chars=100_000).model_copy(
+        update={'queries': [q]}
+    )
+
+    dossier = await run_pipeline(req, ctx, fakes.deps())
+
+    assert [d.url for d in dossier.documents] == [nist, blog]

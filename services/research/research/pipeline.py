@@ -10,11 +10,12 @@ from typing import Any
 from research import llm
 from research.adapters import article_url, without_article
 from research.adapters.base import MAX_MATERIAL_CHARS, Material
-from research.config import Settings
+from research.config import DUMP_PAGE_CHARS, Settings, is_authority
 from research.crawl import MAX_CONCURRENT_CRAWLS, Page
 from research.extract import extract_findings, item_description
 from research.jobs import JobContext
 from research.models import (
+    Document,
     Dossier,
     DossierRequest,
     Finding,
@@ -48,9 +49,15 @@ EMPTY_WARNING = 'no source material gathered, empty dossier'
 
 _WS = re.compile(r'\s+')
 
-GatherFn = Callable[[MentionIn, Settings], Awaitable[list[Material]]]
+GatherFn = Callable[..., Awaitable[list[Material]]]
 SearchFn = Callable[..., Awaitable[list[SearchHit]]]
 FetchFn = Callable[..., Awaitable[Page | None]]
+
+# a document is cut to fit only when at least this much room is left, otherwise it is left out
+MIN_TRIM_CHARS = 2000
+# hybrid mode adds a short digest of the best primary sources next to the findings
+DIGEST_DOCS = 2
+DIGEST_CHARS = 5000
 
 
 @dataclass(frozen=True)
@@ -96,7 +103,13 @@ def _norm(text: str) -> str:
     return _WS.sub(' ', text or '').strip().casefold()
 
 
-def _mention_material(m: MentionIn, gathered: list[str]) -> Material | None:
+def _page_chars(req: DossierRequest) -> int:
+    return DUMP_PAGE_CHARS if req.mode == 'dump' else MAX_MATERIAL_CHARS
+
+
+def _mention_material(
+    m: MentionIn, gathered: list[str], limit: int = MAX_MATERIAL_CHARS
+) -> Material | None:
     """The mention's own text, minus any piece already inside material gathered for its url."""
     texts = [
         t.strip()
@@ -106,7 +119,7 @@ def _mention_material(m: MentionIn, gathered: list[str]) -> Material | None:
     if not texts:
         return None
     kind = 'comments' if m.source in ('hn', 'reddit') else 'article'
-    return Material(m.url, _title(m.title), '\n\n'.join(texts)[:MAX_MATERIAL_CHARS], kind)
+    return Material(m.url, _title(m.title), '\n\n'.join(texts)[:limit], kind)
 
 
 def _schedule(mentions: list[MentionIn]) -> tuple[list[MentionIn | None], int]:
@@ -140,7 +153,10 @@ async def _gather(req: DossierRequest, ctx: JobContext, deps: Deps) -> list[Mate
         log.info('item %s: skipped %d linked pages on denied hosts', req.item_id, denied)
         ctx.warn(f'skipped {_plural(denied, "linked page")} on {_hosts(denied)}')
     results = await asyncio.gather(
-        *(deps.gather(m, deps.settings) if m else _nothing() for m in to_gather),
+        *(
+            deps.gather(m, deps.settings, page_chars=_page_chars(req)) if m else _nothing()
+            for m in to_gather
+        ),
         return_exceptions=True,
     )
     gathered: list[Material] = []
@@ -158,7 +174,10 @@ async def _gather(req: DossierRequest, ctx: JobContext, deps: Deps) -> list[Mate
     by_url: dict[str, list[str]] = {}
     for mat in gathered:
         by_url.setdefault(url_key(mat.sourceUrl), []).append(_norm(mat.text))
-    own = [_mention_material(m, by_url.get(url_key(m.url), [])) for m in req.mentions]
+    own = [
+        _mention_material(m, by_url.get(url_key(m.url), []), _page_chars(req))
+        for m in req.mentions
+    ]
 
     seen: set[tuple[str, str]] = set()
     out: list[Material] = []
@@ -309,7 +328,7 @@ async def _fetch(
     async def one(url: str) -> Page | None:
         async with slots:
             return await asyncio.wait_for(
-                deps.fetch_page(url, max_chars=MAX_MATERIAL_CHARS, timeout_s=deps.page_timeout_s),
+                deps.fetch_page(url, max_chars=_page_chars(req), timeout_s=deps.page_timeout_s),
                 deps.page_timeout_s * PAGE_GUARD_FACTOR,
             )
 
@@ -328,7 +347,7 @@ async def _fetch(
             failed += 1
             continue
         title = _title(res.title or t.hit_title or res.url)
-        text = res.text[:MAX_MATERIAL_CHARS]
+        text = res.text[: _page_chars(req)]
         kind = 'article' if t.via == 'deep-read' else 'search-page'
         pages.append(PageRecord(url=res.url, title=title, chars=len(text), via=t.via))
         materials.append(Material(res.url, title, text, kind))
@@ -338,6 +357,74 @@ async def _fetch(
     return pages, materials
 
 
+def _dump_rank(mat: Material, via: str | None) -> tuple[float, int]:
+    """Where a text sits in the dump, so a tight budget drops the least central ones first: the
+    linked article, the item's own discussion, the readme, releases, issues, then the changelog
+    and docs index, then pages the planner or a search added. Within one rank an authoritative
+    host (standards bodies, .gov, .edu, encyclopedias) comes before the rest."""
+    authority = 0 if is_authority(mat.sourceUrl) else 1
+    if mat.kind == 'article':
+        return (0 if via is None else 5, authority)
+    if mat.kind == 'readme':
+        return (2 if mat.sourceUrl.endswith('#readme') else 4.5, authority)
+    rank = {'comments': 1, 'release': 3, 'issue': 4, 'search-page': 6}.get(mat.kind, 7)
+    return (rank, authority)
+
+
+def _documents(
+    materials: list[Material], pages: list[PageRecord], req: DossierRequest, ctx: JobContext
+) -> list[Document]:
+    """Every gathered text, whole, in DUMP_ORDER, until `target_chars` runs out."""
+    via = {url_key(p.url): p.via for p in pages}
+    ordered = sorted(materials, key=lambda mat: _dump_rank(mat, via.get(url_key(mat.sourceUrl))))
+    left = req.budget.target_chars
+    docs: list[Document] = []
+    trimmed = dropped = 0
+    for mat in ordered:
+        text = mat.text.strip()
+        if not text:
+            continue
+        if len(text) > left:
+            if left < MIN_TRIM_CHARS:
+                dropped += 1
+                continue
+            text = text[:left]
+            trimmed += 1
+        left -= len(text)
+        docs.append(
+            Document(
+                url=mat.sourceUrl,
+                title=_title(mat.sourceTitle),
+                kind=mat.kind,
+                via=via.get(url_key(mat.sourceUrl), 'source'),
+                text=text,
+            )
+        )
+    if trimmed or dropped:
+        parts = []
+        if trimmed:
+            parts.append(f'{_plural(trimmed, "document")} cut short')
+        if dropped:
+            parts.append(f'{_plural(dropped, "document")} left out')
+        ctx.warn(f'dump budget of {req.budget.target_chars} chars reached: {", ".join(parts)}')
+    return docs
+
+
+def _digest(materials: list[Material], pages: list[PageRecord]) -> list[Document]:
+    via = {url_key(p.url): p.via for p in pages}
+    primary = [m for m in materials if m.kind in ('article', 'readme') and m.text.strip()]
+    return [
+        Document(
+            url=m.sourceUrl,
+            title=_title(m.sourceTitle),
+            kind=m.kind,
+            via=via.get(url_key(m.sourceUrl), 'source'),
+            text=m.text.strip()[:DIGEST_CHARS],
+        )
+        for m in primary[:DIGEST_DOCS]
+    ]
+
+
 async def run_pipeline(req: DossierRequest, ctx: JobContext, deps: Deps) -> Dossier:
     item = req.item_id
     settings = deps.settings
@@ -345,18 +432,22 @@ async def run_pipeline(req: DossierRequest, ctx: JobContext, deps: Deps) -> Doss
     materials: list[Material] = await _soft(
         ctx, item, 'gather', lambda: _gather(req, ctx, deps), []
     )
-    if not materials:
+    if not materials and not req.queries:
         log.info('item %s: no source material, returning an empty dossier', item)
         ctx.warn(EMPTY_WARNING)
         return Dossier()
 
-    plan: Plan = await _soft(
-        ctx,
-        item,
-        'plan',
-        lambda: make_plan(req, materials, ctx, settings=settings, complete=deps.complete),
-        Plan(queries=default_queries(req)),
-    )
+    if req.queries:
+        log.info('item %s: %d explicit queries, planner skipped', item, len(req.queries))
+        plan = Plan(questions=[], queries=req.queries, deep_read_urls=[])
+    else:
+        plan = await _soft(
+            ctx,
+            item,
+            'plan',
+            lambda: make_plan(req, materials, ctx, settings=settings, complete=deps.complete),
+            Plan(queries=default_queries(req)),
+        )
     deep_reads: list[str] = await _soft(
         ctx, item, 'deep-read check', lambda: _deep_reads(plan, req, materials, ctx), []
     )
@@ -369,13 +460,28 @@ async def run_pipeline(req: DossierRequest, ctx: JobContext, deps: Deps) -> Doss
     pages, page_materials = await _soft(
         ctx, item, 'page fetch', lambda: _fetch(targets, req, ctx, deps), ([], [])
     )
+    everything = materials + page_materials
+    if req.mode == 'dump':
+        documents = await _soft(
+            ctx, item, 'dump', lambda: _documents(everything, pages, req, ctx), []
+        )
+        log.info(
+            'pipeline for item %s: %d materials, %d searches, %d pages, %d documents (dump)',
+            item,
+            len(materials),
+            len(searches),
+            len(pages),
+            len(documents),
+        )
+        return Dossier(plan=plan, searches=searches, pages=pages, documents=documents)
+
     findings: list[Finding] = await _soft(
         ctx,
         item,
         'extract',
         lambda: extract_findings(
             req,
-            materials + page_materials,
+            everything,
             ctx,
             settings=settings,
             complete=deps.complete,
@@ -396,4 +502,12 @@ async def run_pipeline(req: DossierRequest, ctx: JobContext, deps: Deps) -> Doss
         len(findings),
         len(chunks),
     )
-    return Dossier(plan=plan, searches=searches, pages=pages, findings=findings, chunks=chunks)
+    documents = await _soft(ctx, item, 'digest', lambda: _digest(everything, pages), [])
+    return Dossier(
+        plan=plan,
+        searches=searches,
+        pages=pages,
+        findings=findings,
+        chunks=chunks,
+        documents=documents,
+    )

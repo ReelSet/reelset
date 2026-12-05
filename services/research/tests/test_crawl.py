@@ -29,7 +29,7 @@ def stub(monkeypatch, **over):
     base = {
         'url': 'https://example.com/a',
         'title': 'A page',
-        'markdown': '# Hello\n\nbody',
+        'markdown': '# Hello\n\nA body sentence is here.',
         'content_type': 'text/html; charset=utf-8',
         'status': 200,
     }
@@ -50,7 +50,7 @@ async def test_returns_markdown_page(monkeypatch):
     assert (page.url, page.title, page.text, page.via) == (
         'https://example.com/a',
         'A page',
-        '# Hello\n\nbody',
+        '# Hello\n\nA body sentence is here.',
         'crawl4ai',
     )
     assert calls == ['https://example.com/a']
@@ -134,7 +134,7 @@ async def test_concurrency_capped_at_two(monkeypatch):
         peak = max(peak, running)
         await asyncio.sleep(0.02)
         running -= 1
-        return Crawled(url=url, title='t', markdown='x', content_type='text/html', status=200)
+        return Crawled(url=url, title='t', markdown='A real page sentence.', content_type='text/html', status=200)
 
     monkeypatch.setattr(crawl, '_crawl', fake)
     pages = await asyncio.gather(*(fetch_page(f'https://example.com/{i}') for i in range(6)))

@@ -65,7 +65,33 @@ The Lab (`npm --prefix lab run start`, http://127.0.0.1:4317) calls this service
 4. In the Lab, open graph `research-ab` and follow the protocol below.
 5. `npm --prefix lab run research:down` when you are done.
 
-## Dossier chunks
+## Modes: dump (default) and hybrid
+
+`POST /v1/dossier` takes `"mode": "dump" | "hybrid"` (default `hybrid`, so older callers keep their
+answer; the Lab sends `dump` unless its Research node is switched). Both gather the same way
+(the full HN or Reddit thread, the linked page, the GitHub README, issues and releases, and the
+pages found through SearXNG that pass the filters below).
+
+- **dump**: no extraction call. `dossier.documents` holds every gathered text whole, as cleaned
+  markdown (no images, no link targets, menu-like and repeated lines removed), listed main
+  source first (linked article, the item's own discussion, readme, releases, issues, changelog and docs index, then pages the planner or search added). A document is cut to fit only when at least 2,000 characters of room are left, otherwise it is left out. A page, thread or
+  readme may be 40,000 characters (8,000 in hybrid) and the list stops at `budget.targetChars`
+  (up to 300,000), cutting the last document and dropping the rest with a warning. A dump job
+  costs only the planner call (about $0.0004) and takes about 30 seconds.
+- **hybrid**: the extraction described below (`dossier.findings`, `dossier.chunks`) plus
+  `dossier.documents` holding the first 5,000 characters of the two main sources.
+
+`POST /v1/dossier` also takes `"queries"` (up to 8 strings of 1 to 200 characters, trimmed and deduplicated): when set, they replace the planner (no model call, no planner cost) and run in order, still capped by `budget.maxSearches`; a request with queries and no mentions searches without source material, and in dump mode documents from authority hosts (`.gov`, `.edu`, nist.gov, wikipedia.org and a few more, see `AUTHORITY_HOSTS`) are listed before others of the same kind.
+
+Page text is cleaned in `research/clean.py` before it is cut, in both modes, so excerpts are
+checked against the cleaned text.
+
+SearXNG enables brave, bing, yahoo, startpage, mojeek and qwant besides its defaults. With only
+the defaults, a CAPTCHA from DuckDuckGo and a rate limit from Google CSE left every search empty
+after a few test runs (`search returned no hits`). The service still warns and carries on when
+every engine fails, so a dossier with no search pages usually means a throttled IP.
+
+## Dossier chunks (hybrid mode)
 
 Each chunk in `dossier.chunks` carries `label`, `text`, `sourceUrl`, `sourceTitle` and
 `excerpt`. Only `excerpt` is verified: the extractor checked that it appears in the source text,
@@ -109,6 +135,17 @@ fact.
 The question: does a script written with the research dossier beat the script written from the
 old evidence alone? Judge it blind, per source kind, before anything ships to prod. The A/B runs
 on `claude-haiku-5-5` (the prod default) for the research step and both scripts.
+
+In the Lab, the Research node's **What the research gives the script** setting picks `dump` (the
+default) or `hybrid`. Dump size (default 100,000 chars) and **Script prompt limit** (default
+120,000 chars, about 30k tokens; prod's is 28,000 and a value of 28,000 reproduces prod exactly,
+40 chunks included) decide how much of it reaches the script. The script stage honours the larger
+limit through `evidence.promptLimits`.
+
+A prompt of about 105k chars made claude-haiku-5-5 at effort `medium` spend all 24,000 output
+tokens thinking and return no script (`hit max_tokens`); at effort `low` the same prompt worked.
+The bundled graph sets both script nodes to effort `low`; keep them equal so the comparison stays
+fair.
 
 Graph `research-ab` in the Lab runs one item down two branches: A is `evidence` + `images` to
 `script_a` ("Script 1"); B is `evidence` to `research` to `script_b` ("Script 2"). Branch B's

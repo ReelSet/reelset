@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 from .config import (
@@ -10,6 +10,8 @@ from .config import (
     DEFAULT_TARGET_CHARS,
     MAX_BUDGET_USD,
     MAX_EXTRA_TEXTS,
+    MAX_QUERY_CHARS,
+    MAX_REQUEST_QUERIES,
     MAX_PAGES_CEILING,
     MAX_REQUEST_MENTIONS,
     MAX_SEARCHES_CEILING,
@@ -20,6 +22,7 @@ from .config import (
 
 Kind = Literal['article', 'repo', 'discussion', 'video', 'paper']
 Source = Literal['hn', 'github', 'news', 'reddit', 'youtube', 'papers']
+Mode = Literal['dump', 'hybrid']
 JobStatus = Literal['queued', 'running', 'done', 'failed']
 
 
@@ -55,7 +58,26 @@ class DossierRequest(Camel):
     kind: Kind
     canonical_url: str
     mentions: list[MentionIn] = Field(default_factory=list, max_length=MAX_REQUEST_MENTIONS)
+    mode: Mode = 'hybrid'
     budget: Budget = Field(default_factory=Budget)
+    queries: list[str] = Field(default_factory=list, max_length=MAX_REQUEST_QUERIES)
+
+    @field_validator('queries')
+    @classmethod
+    def _clean_queries(cls, value: list[str]) -> list[str]:
+        seen: set[str] = set()
+        out: list[str] = []
+        for raw in value:
+            q = raw.strip()
+            if not q:
+                continue
+            if len(q) > MAX_QUERY_CHARS:
+                raise ValueError(f'query longer than {MAX_QUERY_CHARS} characters')
+            if q.lower() in seen:
+                continue
+            seen.add(q.lower())
+            out.append(q)
+        return out
 
 
 class Plan(Camel):
@@ -99,12 +121,21 @@ class DossierChunk(Camel):
     excerpt: str
 
 
+class Document(Camel):
+    url: str
+    title: str
+    kind: str
+    via: str
+    text: str
+
+
 class Dossier(Camel):
     plan: Plan = Field(default_factory=Plan)
     searches: list[SearchRecord] = Field(default_factory=list)
     pages: list[PageRecord] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
     chunks: list[DossierChunk] = Field(default_factory=list)
+    documents: list[Document] = Field(default_factory=list)
 
 
 class Job(Camel):
