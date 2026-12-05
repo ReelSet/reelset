@@ -178,7 +178,8 @@ describe('shapeForWorkersCache', () => {
       new Response('x'),
       page({}, 404),
     ]
-    for (const res of cases) expect(cdn(shapeForWorkersCache(get('/'), res, ADMIN))).toBe('no-store')
+    for (const res of cases)
+      expect(cdn(shapeForWorkersCache(get('/'), res, ADMIN))).toBe('no-store')
   })
 
   it('keeps non-GET requests out', () => {
