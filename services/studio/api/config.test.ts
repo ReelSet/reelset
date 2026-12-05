@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_MUSIC_DIR } from '../craft/engine/music'
 import { loadApiConfig } from './config'
 
 const env = { STUDIO_BOX_TOKEN: 'tok' }
@@ -17,6 +18,9 @@ describe('loadApiConfig', () => {
       minFreeMb: 1000,
       python: 'python3',
       musicBed: null,
+      musicDir: DEFAULT_MUSIC_DIR,
+      qwenUrl: null,
+      qwenToken: null,
     })
     expect(c.token).toBe('tok')
     expect(c.researchToken).toBe('tok')
@@ -56,6 +60,30 @@ describe('loadApiConfig', () => {
       port: 3300,
       researchToken: 'rt',
       musicBed: '/opt/studio/bed.m4a',
+    })
+  })
+
+  it('ships the music folder inside the package and lets STUDIO_MUSIC_DIR move it', () => {
+    expect(DEFAULT_MUSIC_DIR).toMatch(/craft\/audio\/music$/)
+    expect(loadApiConfig({ ...env, STUDIO_MUSIC_DIR: '/srv/beds' }).musicDir).toBe('/srv/beds')
+  })
+
+  it('reads the Qwen address and token, and rebuilds the deployed address from the dev one', () => {
+    const direct = loadApiConfig({
+      ...env,
+      QWEN_TTS_URL: 'https://x--reelset-qwen-tts-web.modal.run',
+      CHATTERBOX_TOKEN: ' qt ',
+    })
+    expect(direct.qwenUrl).toBe('https://x--reelset-qwen-tts-web.modal.run/synthesize')
+    expect(direct.qwenToken).toBe('qt')
+    const dev = loadApiConfig({
+      ...env,
+      QWEN_DEV_URL: 'https://x--reelset-qwen-tts-web-dev.modal.run',
+    })
+    expect(dev.qwenUrl).toBe('https://x--reelset-qwen-tts-web.modal.run/synthesize')
+    expect(loadApiConfig({ ...env, QWEN_TTS_URL: '  ', CHATTERBOX_TOKEN: '' })).toMatchObject({
+      qwenUrl: null,
+      qwenToken: null,
     })
   })
 

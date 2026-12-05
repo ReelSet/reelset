@@ -204,6 +204,45 @@ describe('createScriptStage', () => {
     expect(out.end.subtitle.length).toBeLessThanOrEqual(100)
   })
 
+  it('hands the job mentions to the research with the item', async () => {
+    const stage = research()
+    const ctx = ctxFor()
+    const mentions = [{ source: 'hn' as const, url: 'https://news.ycombinator.com/item?id=1' }]
+    ctx.job = { ...ctx.job, mentions }
+    await createScriptStage({ research: stage, pipeline: pipeline([]) })(ctx)
+    expect(stage.evidence).toHaveBeenCalledWith(expect.objectContaining({ mentions }))
+  })
+
+  it('lists the references with the url, host and kind of each cited page', async () => {
+    const out = await createScriptStage({ research: research(), pipeline: pipeline([]) })(ctxFor())
+    expect(out.referenceLinks.length).toBe(out.references.length)
+    expect(out.referenceLinks[0]).toEqual({
+      host: 'canned.example',
+      title: 'Canned sample: NSA advisory on post-quantum cryptography',
+      url: 'https://canned.example/news/nsa-advisory',
+      kind: 'news',
+    })
+    expect(out.referenceLinks.map((r) => r.kind)).toContain('concept')
+    expect(out.referenceLinks.map(({ host, title }) => ({ host, title }))).toEqual(out.references)
+  })
+
+  it('keeps each url when two cited pages share a title', async () => {
+    const ledger = fixtureLedger()
+    ledger.documents = ledger.documents.map((d) => ({ ...d, title: 'Same title' }))
+    const p = pipeline([], {
+      runFacts: vi.fn(async () => ({
+        canned: false,
+        ledger,
+        plan: fixturePlan(),
+        warnings: [],
+      })) as never,
+    })
+    const out = await createScriptStage({ research: research(), pipeline: p })(ctxFor())
+    const urls = out.referenceLinks.map((r) => r.url)
+    expect(new Set(urls).size).toBe(urls.length)
+    expect(out.referenceLinks.every((r) => r.title === 'Same title')).toBe(true)
+  })
+
   it('carries a failed gate with its reasons', async () => {
     const script = fixtureScript()
     const p = pipeline([], {

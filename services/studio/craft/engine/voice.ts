@@ -60,7 +60,13 @@ export type SynthRequest = {
   scenes: { id: string; text: string }[]
 }
 export type SynthScene = z.infer<typeof synthAnswerSchema>['scenes'][number]
-export type SynthAnswer = { scenes: SynthScene[] }
+export type SynthAnswer = {
+  scenes: SynthScene[]
+  /** What the engine billed for this voice, when it bills (the Qwen GPU). */
+  gpuUsd?: number
+  /** The length of the voiced audio when the engine reports it. */
+  audioSeconds?: number
+}
 export type SynthFn = (req: SynthRequest) => Promise<SynthAnswer>
 
 export type RunPython = (
@@ -158,46 +164,25 @@ export type VoiceInput = {
   maxSeconds?: number
 }
 
-export type VoiceDeps = { synth: SynthFn; logger: Logger }
+/** `qwen` is the optional Qwen synth; it is absent when the box has no Qwen address or token. */
+export type VoiceDeps = { synth: SynthFn; qwen?: SynthFn; logger: Logger }
 
 export type VoiceOutput = {
   timeline: Timeline
-  engine: 'edge'
+  engine: 'edge' | 'qwen'
   fallbackUsed: boolean
+  /** The reel's length. */
   seconds: number
+  /** The voiced audio's length: what the engine billed by. */
+  audioSeconds: number
+  gpuUsd: number
 }
 
-/**
- * Voices a script scene by scene and lays the clips out on one clock: each scene ends a short tail
- * after its last word, the last one holds for the end card, and a references card may follow.
- * Qwen is not wired on the box yet: it needs `fallback: 'edge'` in the profile.
- */
-export async function runVoice(input: VoiceInput, deps: VoiceDeps): Promise<VoiceOutput> {
-  const log = deps.logger.child({ stage: 'voice' })
-  const { config } = input
-  let fallbackUsed = false
-  if (config.engine === 'qwen') {
-    if (config.fallback !== 'edge') {
-      throw new VoiceError('unsupported', 'the qwen voice engine is not available on the box')
-    }
-    fallbackUsed = true
-    log.warn({ engine: config.engine }, 'qwen is not available, using edge')
-  }
-  for (const s of input.script.scenes) {
-    if (!SCENE_ID.test(s.id))
-      throw new VoiceError('bad_scene', 'a scene id is not a safe file name')
-  }
+/** The edge voice a Qwen profile falls back to: its own voice name is a Qwen one. */
+export const EDGE_FALLBACK_VOICE = 'en-US-AndrewMultilingualNeural'
 
-  const started = Date.now()
-  const answer = await deps.synth({
-    voice: config.voice,
-    rate: config.rate,
-    outDir: input.audioDir,
-    fps: FPS,
-    scenes: input.script.scenes.map((s) => ({ id: s.id, text: s.text })),
-  })
+function buildTimeline(input: VoiceInput, answer: SynthAnswer): Timeline {
   const byId = new Map(answer.scenes.map((s) => [s.id, s]))
-
   const scenes: Timeline['scenes'] = []
   let cursor = 0
   for (const s of input.script.scenes) {
@@ -224,22 +209,88 @@ export async function runVoice(input: VoiceInput, deps: VoiceDeps): Promise<Voic
     timeline.referencesFrom = cursor
     timeline.durationInFrames = cursor + REFERENCES_FRAMES
   }
+  return timeline
+}
+
+type Voiced = { timeline: Timeline; answer: SynthAnswer }
+
+async function voiceWith(
+  synth: SynthFn,
+  input: VoiceInput,
+  voice: { voice: string; rate: string },
+): Promise<Voiced> {
+  const answer = await synth({
+    voice: voice.voice,
+    rate: voice.rate,
+    outDir: input.audioDir,
+    fps: FPS,
+    scenes: input.script.scenes.map((s) => ({ id: s.id, text: s.text })),
+  })
+  return { answer, timeline: buildTimeline(input, answer) }
+}
+
+/**
+ * Voices a script and lays the clips out on one clock: each scene ends a short tail after its last
+ * word, the last one holds for the end card, and a references card may follow. A Qwen profile
+ * voices the whole script at once; when that fails and the profile names `fallback: 'edge'`, edge
+ * voices every scene instead.
+ */
+export async function runVoice(input: VoiceInput, deps: VoiceDeps): Promise<VoiceOutput> {
+  const log = deps.logger.child({ stage: 'voice' })
+  const { config } = input
+  for (const s of input.script.scenes) {
+    if (!SCENE_ID.test(s.id))
+      throw new VoiceError('bad_scene', 'a scene id is not a safe file name')
+  }
+
+  const started = Date.now()
+  let engine: VoiceOutput['engine'] = config.engine
+  let fallbackUsed = false
+  let voiced: Voiced
+  if (config.engine === 'qwen') {
+    try {
+      if (!deps.qwen) throw new VoiceError('unsupported', 'the Qwen voice is not configured')
+      voiced = await voiceWith(deps.qwen, input, config)
+    } catch (err) {
+      if (config.fallback !== 'edge') throw err
+      log.warn(
+        { err: err instanceof Error ? err.message : String(err) },
+        'qwen voice failed, using edge for the whole job',
+      )
+      engine = 'edge'
+      fallbackUsed = true
+      voiced = await voiceWith(deps.synth, input, { voice: EDGE_FALLBACK_VOICE, rate: config.rate })
+    }
+  } else {
+    voiced = await voiceWith(deps.synth, input, config)
+  }
+
+  const { timeline, answer } = voiced
   const seconds = timeline.durationInFrames / FPS
   if (seconds > (input.maxSeconds ?? MAX_REEL_SECONDS)) {
     throw new VoiceError('too_long', `the reel runs ${Math.round(seconds)} s`)
   }
+  const gpuUsd = engine === 'qwen' ? (answer.gpuUsd ?? 0) : 0
   log.info(
     {
-      engine: 'edge',
+      engine,
       fallbackUsed,
-      scenes: scenes.length,
-      words: scenes.reduce((n, s) => n + s.words.length, 0),
+      scenes: timeline.scenes.length,
+      words: timeline.scenes.reduce((n, s) => n + s.words.length, 0),
       seconds: +seconds.toFixed(1),
+      gpuUsd,
       ms: Date.now() - started,
     },
     'voice done',
   )
-  return { timeline, engine: 'edge', fallbackUsed, seconds }
+  return {
+    timeline,
+    engine,
+    fallbackUsed,
+    seconds,
+    audioSeconds: answer.audioSeconds ?? seconds,
+    gpuUsd,
+  }
 }
 
 export type VoiceRetry = {

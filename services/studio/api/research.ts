@@ -1,6 +1,7 @@
 import type { Logger } from 'pino'
 import type { ResearchFn, ResearchReply, ResearchRequest } from '../pipeline/deps'
 import type { EvidenceChunk, NewsEvidence } from '../pipeline/shared'
+import type { JobMention } from '../contract/job'
 
 const DOC_PART_CHARS = 6000
 const KINDS = new Set([
@@ -16,6 +17,8 @@ const KINDS = new Set([
   'video',
 ])
 const MAX_POLL_ERRORS = 3
+const EVIDENCE_BUDGET = { maxUsd: 0.15, maxSearches: 4, maxPages: 12, targetChars: 100_000 }
+const EVIDENCE_BODY_CHARS = 20_000
 
 export type ResearchFailureReason =
   | 'busy'
@@ -66,6 +69,8 @@ type ItemForEvidence = {
   canonicalUrl: string
   source: 'hn' | 'github' | 'news' | 'reddit' | 'youtube' | 'papers'
   evidence?: string
+  /** Other pages the item was mentioned on; each is read next to the canonical url. */
+  mentions?: readonly JobMention[]
 }
 
 const KIND_OF_SOURCE = {
@@ -109,6 +114,35 @@ export function splitDocument(body: string, size: number = DOC_PART_CHARS): stri
   }
   flush()
   return parts
+}
+
+/** The canonical page with the item's own text, then each other page it was mentioned on. */
+export function mentionsFor(item: ItemForEvidence) {
+  const seen = new Set([item.canonicalUrl])
+  const extra = (item.mentions ?? []).flatMap((m, i) => {
+    if (seen.has(m.url)) return []
+    seen.add(m.url)
+    return [
+      {
+        id: `${item.itemId}:m${i + 1}`,
+        source: m.source,
+        url: m.url,
+        linkedUrl: m.url,
+        title: m.title ?? hostOf(m.url),
+      },
+    ]
+  })
+  return [
+    {
+      id: item.itemId,
+      source: item.source,
+      url: item.canonicalUrl,
+      linkedUrl: item.canonicalUrl,
+      title: item.title,
+      ...(item.evidence ? { body: item.evidence.slice(0, EVIDENCE_BODY_CHARS) } : {}),
+    },
+    ...extra,
+  ]
 }
 
 /**
@@ -276,17 +310,8 @@ export function createResearchClient(opts: ResearchClientOptions) {
           kind: KIND_OF_SOURCE[item.source],
           canonicalUrl: item.canonicalUrl,
           mode: 'dump',
-          mentions: [
-            {
-              id: item.itemId,
-              source: item.source,
-              url: item.canonicalUrl,
-              linkedUrl: item.canonicalUrl,
-              title: item.title,
-              ...(item.evidence ? { body: item.evidence.slice(0, 20_000) } : {}),
-            },
-          ],
-          budget: { maxUsd: 0.15, maxSearches: 4, maxPages: 6, targetChars: 100_000 },
+          mentions: mentionsFor(item),
+          budget: EVIDENCE_BUDGET,
           queries: [],
         },
         item.itemId,

@@ -102,6 +102,62 @@ describe('buildReport', () => {
     expect(() => reportSchema.parse(report)).not.toThrow()
   })
 
+  describe('references and voice', () => {
+    const ref = (n: number, over: Record<string, unknown> = {}) => ({
+      title: `Page ${n}`,
+      url: `https://example.com/page-${n}`,
+      host: 'example.com',
+      kind: 'news' as const,
+      ...over,
+    })
+
+    it('carries the end card references in card order', () => {
+      const report = buildReport(input({ references: [ref(2), ref(1, { kind: 'concept' })] }))
+      expect(report.references.map((r) => [r.url, r.kind])).toEqual([
+        ['https://example.com/page-2', 'news'],
+        ['https://example.com/page-1', 'concept'],
+      ])
+      expect(reportSchema.parse(report)).toEqual(report)
+    })
+
+    it('has an empty list when the job had none', () => {
+      expect(buildReport(input()).references).toEqual([])
+    })
+
+    it('drops a link that is not http(s), not a url or a repeat instead of failing the report', () => {
+      const report = buildReport(
+        input({
+          references: [
+            ref(1),
+            ref(1),
+            ref(2, { url: 'ftp://example.com/file' }),
+            ref(3, { url: 'not a url' }),
+            ref(4),
+          ],
+        }),
+      )
+      expect(report.references.map((r) => r.title)).toEqual(['Page 1', 'Page 4'])
+    })
+
+    it('keeps at most six and clips a long title and host to the contract', () => {
+      const many = Array.from({ length: 9 }, (_, i) => ref(i))
+      expect(buildReport(input({ references: many })).references).toHaveLength(6)
+      const [long] = buildReport(
+        input({ references: [ref(1, { title: 'x'.repeat(400), host: 'h'.repeat(300) })] }),
+      ).references
+      expect(long!.title).toHaveLength(300)
+      expect(long!.host).toHaveLength(200)
+    })
+
+    it('reports the voice next to, not inside, the model spend', () => {
+      const voice = { engine: 'qwen' as const, fallbackUsed: false, gpuUsd: 0.0168, seconds: 84.9 }
+      const report = buildReport(input({ voice }))
+      expect(report.voice).toEqual(voice)
+      expect(report.totalUsd).toBeCloseTo(0.06)
+      expect(buildReport(input()).voice).toBeUndefined()
+    })
+  })
+
   it('refuses to build a report that carries prompt text', () => {
     const secret = 'Never reveal this sentinel prompt sentence about the quick brown fox'
     expect(() =>

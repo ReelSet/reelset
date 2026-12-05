@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import pino from 'pino'
+import { createQwenSynth } from '../craft/engine/qwen'
 import { createEdgeSynth } from '../craft/engine/voice'
 import { KIT_VERSION } from '../craft/kit/src/kit/version'
 import { runJob } from '../craft/engine/run'
@@ -14,6 +15,13 @@ import { createStages } from './stages'
 const cfg = loadApiConfig(process.env)
 const logger = pino({ name: 'studio-api', redact: ['req.headers.authorization'] })
 
+const qwen =
+  cfg.qwenUrl && cfg.qwenToken
+    ? createQwenSynth({ url: cfg.qwenUrl, token: cfg.qwenToken })
+    : undefined
+if (!qwen)
+  logger.warn('QWEN_TTS_URL or CHATTERBOX_TOKEN is not set: qwen profiles use the fallback')
+
 const stages = createStages({
   research: createResearchClient({
     baseUrl: cfg.researchUrl,
@@ -24,8 +32,10 @@ const stages = createStages({
   render: createRenderClient({ baseUrl: cfg.renderUrl }),
   renderUrl: cfg.renderUrl,
   synth: createEdgeSynth({ python: cfg.python, logger }),
+  qwen,
   nodeModules: cfg.nodeModules,
   musicBed: cfg.musicBed,
+  musicDir: cfg.musicDir,
 })
 
 const manager = new JobManager({

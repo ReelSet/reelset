@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   narrateWithQwen,
+  referenceLinksFor,
   referencesFor,
   parseQwenResponse,
   qwenEndpoint,
@@ -74,6 +75,28 @@ describe('parseQwenResponse', () => {
     expect(r).toMatchObject({ seconds: 1.5, costUsd: 0.01, meta: { takes: 4 } })
     expect(r.words).toHaveLength(1)
     expect(() => parseQwenResponse({})).toThrow(/no audio/)
+  })
+})
+
+describe('referenceLinksFor', () => {
+  it('adds the url and kind of each page, resolved by url when titles collide', () => {
+    const ledger = {
+      facts: [
+        { id: 'n1', kind: 'news', sourceUrl: 'https://a.com/1' },
+        { id: 'c1', kind: 'concept', sourceUrl: 'https://b.com/2' },
+        { id: 'c2', kind: 'concept', sourceUrl: 'https://c.com/3' },
+      ],
+      documents: [
+        { url: 'https://a.com/1', title: 'Same', kind: 'news' },
+        { url: 'https://b.com/2', title: 'Same', kind: 'concept' },
+      ],
+    } as never
+    const script = { scenes: [{ facts: ['n1', 'c1', 'c2'] }] } as never
+    expect(referenceLinksFor(script, ledger)).toEqual([
+      { host: 'a.com', title: 'Same', url: 'https://a.com/1', kind: 'news' },
+      { host: 'b.com', title: 'Same', url: 'https://b.com/2', kind: 'concept' },
+      { host: 'c.com', title: 'c.com', url: 'https://c.com/3', kind: 'concept' },
+    ])
   })
 })
 

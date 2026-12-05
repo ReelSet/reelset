@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { Logger } from 'pino'
 import type { Report, ResolvedPrompt, StudioCraftJob } from '../../contract/job'
 import type { StudioScript } from '../../pipeline/shared'
-import type { Reference } from '../../pipeline/speech'
+import type { Reference, ReferenceLink } from '../../pipeline/speech'
 import { slotPrompts, type AuthorReel, type AuthorResult } from './author'
 import type { Assembled, Finalized } from './assemble'
 import type { BrollOutput } from './broll'
@@ -44,6 +44,8 @@ export type StageCtx = {
 export type ScriptResult = {
   script: StudioScript
   references: Reference[]
+  /** The same pages with their urls: what the report hands to the website. */
+  referenceLinks: ReferenceLink[]
   /** Reference title to full URL, for the end card. */
   urls: Map<string, string>
   /** The fact ledger as plain lines, for the honesty lint. */
@@ -143,6 +145,8 @@ export async function runJob(
   const gateReasons: string[] = []
   let fallbacks: { id: string; reason: string }[] = []
   let clips: Finalized['usedClips'] = []
+  let references: ReferenceLink[] = []
+  let voiceSummary: Report['voice']
   let video: Report['video']
   let poster: Report['poster']
 
@@ -173,6 +177,8 @@ export async function runJob(
           warnings,
           fallbacks,
           clips,
+          references,
+          voice: voiceSummary,
           video,
           poster,
         },
@@ -278,7 +284,15 @@ export async function runJob(
       return finishGated(script.gate.reasons)
     }
 
+    references = script.referenceLinks
+
     const voice = await at('voice', () => deps.stages.voice(ctx, script))
+    voiceSummary = {
+      engine: voice.engine,
+      fallbackUsed: voice.fallbackUsed,
+      gpuUsd: voice.gpuUsd,
+      seconds: voice.audioSeconds,
+    }
     if (voice.fallbackUsed) warnings.push('voice-fallback-edge')
 
     const images = await at('images', () => deps.stages.images(ctx))

@@ -27,9 +27,13 @@ export type StagesDeps = {
   /** Base url of the render server, which the author's compile and render checks also call. */
   renderUrl: string
   synth: SynthFn
+  /** The Qwen synth for profiles that ask for it; absent when the box has no Qwen address or token. */
+  qwen?: SynthFn
   /** A node_modules to share with every job project, or null. */
   nodeModules: string | null
+  /** One bed file to use for every job, or null to pick from `musicDir` by job id. */
   musicBed: string | null
+  musicDir: string | null
   /** A page screenshot for the images stage; the research service has none yet, so the stage skips it quietly. */
   screenshot?: (url: string) => Promise<Buffer | null>
   exec?: Exec
@@ -63,7 +67,7 @@ export function createStages(deps: StagesDeps): Stages {
           config: ctx.job.profile.voice,
           audioDir: ctx.assets.audio,
         },
-        { synth: deps.synth, logger: ctx.log },
+        { synth: deps.synth, qwen: deps.qwen, logger: ctx.log },
         { signal: ctx.signal, ...deps.voiceRetry },
       ),
 
@@ -96,6 +100,7 @@ export function createStages(deps: StagesDeps): Stages {
     assemble: (ctx, { script, voice, images, broll }) =>
       assembleProject(
         {
+          jobId: ctx.job.jobId,
           jobDir: ctx.jobDir,
           assets: {
             ...(existsSync(ctx.assets.audio) ? { audio: ctx.assets.audio } : {}),
@@ -104,6 +109,7 @@ export function createStages(deps: StagesDeps): Stages {
           },
           nodeModules: deps.nodeModules,
           musicBed: deps.musicBed,
+          musicDir: deps.musicDir,
           kit: ctx.job.profile.kit,
           timeline: voice.timeline,
           end: script.end,
@@ -113,7 +119,7 @@ export function createStages(deps: StagesDeps): Stages {
           clips: broll.clips,
           facts: script.facts,
         },
-        { exec },
+        { exec, logger: ctx.log },
       ),
 
     author: (ctx, { reel, assembled }) => {

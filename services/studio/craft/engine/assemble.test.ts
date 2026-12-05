@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import pino from 'pino'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   assembleProject,
@@ -84,6 +85,7 @@ function setup(over: Partial<AssembleInput> = {}) {
   const bed = join(tmp(), 'bed.m4a')
   writeFileSync(bed, 'music')
   const input: AssembleInput = {
+    jobId: 'job-1',
     jobDir,
     assets: {
       audio: join(assets, 'audio'),
@@ -92,6 +94,7 @@ function setup(over: Partial<AssembleInput> = {}) {
     },
     nodeModules: '/opt/studio/app/node_modules',
     musicBed: bed,
+    musicDir: null,
     kit: { version: 1, captions: 'studio', progress: false, sources: 'truncate' },
     timeline,
     end: { name: 'A title', subtitle: 'A subtitle' },
@@ -193,11 +196,83 @@ describe('assembleProject', () => {
   })
 
   it('makes a silent bed and warns when there is no music file', async () => {
-    const { input, deps, exec, jobDir } = setup({ musicBed: null })
+    const { input, deps, exec, jobDir } = setup({ musicBed: null, musicDir: null })
     const out = await assembleProject(input, deps)
     expect(out.warnings).toEqual(['no-music-bed'])
     expect(exec).toHaveBeenCalledTimes(1)
     expect(existsSync(join(jobDir, 'public', 'music', 'bed.m4a'))).toBe(true)
+  })
+
+  describe('music bed', () => {
+    const bedsDir = () => {
+      const dir = tmp()
+      for (let i = 0; i < 4; i++) writeFileSync(join(dir, `bed${i}.m4a`), `bed ${i}`)
+      writeFileSync(join(dir, 'index.json'), '[]')
+      return dir
+    }
+    const bedOf = async (jobId: string, dir: string) => {
+      const { input, deps, jobDir } = setup({ jobId, musicBed: null, musicDir: dir })
+      const out = await assembleProject(input, deps)
+      return { out, text: readFileSync(join(jobDir, 'public', 'music', 'bed.m4a'), 'utf8') }
+    }
+
+    it('picks the bed by the crc32 of the job id, as the classic pipeline does', async () => {
+      const dir = bedsDir()
+      for (const [jobId, n] of [
+        ['job-1', 3],
+        ['job-2', 1],
+        ['job-3', 3],
+        ['job-4', 0],
+        ['job-5', 2],
+      ] as const) {
+        const { out, text } = await bedOf(jobId, dir)
+        expect(text).toBe(`bed ${n}`)
+        expect(out.warnings).toEqual([])
+      }
+    })
+
+    it('keeps the same bed for the same job id', async () => {
+      const dir = bedsDir()
+      expect((await bedOf('job-9', dir)).text).toBe((await bedOf('job-9', dir)).text)
+    })
+
+    it('logs the bed it chose', async () => {
+      const lines: string[] = []
+      const logger = pino({ level: 'info' }, { write: (l: string) => void lines.push(l) })
+      const { input, deps } = setup({ jobId: 'job-4', musicBed: null, musicDir: bedsDir() })
+      await assembleProject(input, { ...deps, logger })
+      expect(lines.map((l) => JSON.parse(l))).toContainEqual(
+        expect.objectContaining({ bed: 'bed0.m4a', jobId: 'job-4', msg: 'music bed' }),
+      )
+    })
+
+    it('lets an explicit bed file win over the folder', async () => {
+      const { input, deps, jobDir } = setup({ musicDir: bedsDir() })
+      await assembleProject(input, deps)
+      expect(readFileSync(join(jobDir, 'public', 'music', 'bed.m4a'), 'utf8')).toBe('music')
+    })
+
+    it('uses the folder when the explicit bed file is missing', async () => {
+      const { input, deps, jobDir } = setup({
+        jobId: 'job-4',
+        musicBed: '/nowhere/bed.m4a',
+        musicDir: bedsDir(),
+      })
+      await assembleProject(input, deps)
+      expect(readFileSync(join(jobDir, 'public', 'music', 'bed.m4a'), 'utf8')).toBe('bed 0')
+    })
+
+    it('makes a silent bed and warns when the folder is missing or has no bed', async () => {
+      for (const dir of [join(tmp(), 'absent'), tmp()]) {
+        const lines: string[] = []
+        const logger = pino({ level: 'warn' }, { write: (l: string) => void lines.push(l) })
+        const { input, deps, exec } = setup({ musicBed: null, musicDir: dir })
+        const out = await assembleProject(input, { ...deps, logger })
+        expect(out.warnings).toEqual(['no-music-bed'])
+        expect(exec).toHaveBeenCalledTimes(1)
+        expect(lines).toHaveLength(1)
+      }
+    })
   })
 
   it('skips the node_modules link when none is given', async () => {

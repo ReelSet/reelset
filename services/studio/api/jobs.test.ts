@@ -58,6 +58,7 @@ const report = (id = 'job-1'): Report => ({
   gateReasons: [],
   warnings: [],
   pexelsCredits: [],
+  references: [],
 })
 
 const doneRun =

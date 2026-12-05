@@ -1,9 +1,13 @@
 import {
   llmRowsFromCalls,
+  reportReferenceSchema,
   reportSchema,
   type ModelCard,
   type Report,
   type ReportCall,
+  type ReportReference,
+  type ReportVoice,
+  MAX_REPORT_REFERENCES,
 } from '../../contract/job'
 import { Meter, isPeak, type CallRecord } from './meter'
 
@@ -55,11 +59,16 @@ export type ReportInput = {
   fallbacks: { id: string; reason: string }[]
   /** The clips the reel uses, in any order, repeats allowed. */
   clips: ReportClip[]
+  /** The pages the end card cites, in card order. */
+  references?: ReportReference[]
+  voice?: ReportVoice
   video?: NonNullable<Report['video']>
   poster?: NonNullable<Report['poster']>
 }
 
+const MAX_HOST = 200
 const clip = (text: string) => (text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) : text)
+const isHttp = (url: string) => /^https?:\/\//i.test(url)
 const unique = (items: string[]) => [...new Set(items.map(clip))]
 
 /**
@@ -75,6 +84,23 @@ export function containsPromptText(haystack: string, prompts: readonly string[])
     }
   }
   return false
+}
+
+/** Valid http(s) references only, once each: one odd link must never fail the whole report. */
+function referencesForReport(references: readonly ReportReference[]): ReportReference[] {
+  const seen = new Set<string>()
+  const out: ReportReference[] = []
+  for (const r of references) {
+    const parsed = reportReferenceSchema.safeParse({
+      ...r,
+      title: clip(r.title),
+      host: r.host.slice(0, MAX_HOST),
+    })
+    if (!parsed.success || !isHttp(r.url) || seen.has(r.url)) continue
+    seen.add(r.url)
+    out.push(parsed.data)
+  }
+  return out.slice(0, MAX_REPORT_REFERENCES)
 }
 
 export function buildReport(
@@ -106,6 +132,8 @@ export function buildReport(
       creatorUrl: c.creatorUrl,
       pageUrl: c.pageUrl,
     })),
+    references: referencesForReport(input.references ?? []),
+    ...(input.voice ? { voice: input.voice } : {}),
     ...(input.video ? { video: input.video } : {}),
     ...(input.poster ? { poster: input.poster } : {}),
   })

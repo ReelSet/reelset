@@ -39,6 +39,7 @@ const report = (): Report => ({
   gateReasons: [],
   warnings: [],
   pexelsCredits: [],
+  references: [],
 })
 
 const doneRun: RunFn = async ({ jobDir }) => {

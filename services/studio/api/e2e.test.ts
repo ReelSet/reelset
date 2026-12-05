@@ -55,6 +55,7 @@ const authored = (): AuthorResult =>
 const scripted = (): ScriptResult => ({
   script: { title: 'T', chapters: [], scenes: [], caption: '' },
   references: [],
+  referenceLinks: [],
   urls: new Map(),
   facts: '',
   end: { name: 'T', subtitle: '' },
@@ -78,6 +79,8 @@ function stages(over: Partial<Stages> = {}): Stages {
       engine: 'edge',
       fallbackUsed: false,
       seconds: 1,
+      audioSeconds: 1,
+      gpuUsd: 0,
     }),
     images: async () => ({ images: [], skipped: [], screenshot: 'off', captioned: 0 }),
     broll: async () => ({ clips: [], skipped: [] }),

@@ -134,6 +134,15 @@ export const brollPickSchema = z.strictObject({
 })
 export type BrollPick = z.infer<typeof brollPickSchema>
 
+export const jobMentionSchema = z.strictObject({
+  source: z.enum(SOURCES),
+  url: z.url(),
+  title: z.string().max(500).optional(),
+})
+export type JobMention = z.infer<typeof jobMentionSchema>
+
+export const MAX_JOB_MENTIONS = 10
+
 export const studioCraftJobSchema = z.strictObject({
   jobId: z.string().min(1).max(128),
   itemId: z.string().min(1).max(128),
@@ -141,6 +150,8 @@ export const studioCraftJobSchema = z.strictObject({
   title: z.string().min(1).max(500),
   source: z.enum(SOURCES),
   evidence: z.string().optional(),
+  /** Every page the item was mentioned on; the research reads them next to the canonical url. */
+  mentions: z.array(jobMentionSchema).max(MAX_JOB_MENTIONS).optional(),
   images: z.array(itemImageSchema).max(20),
   broll: z.array(brollPickSchema).max(20),
   profile: craftProfileSchema,
@@ -188,6 +199,26 @@ export const reportLlmSchema = z.strictObject({
   peak: z.boolean(),
 })
 
+export const MAX_REPORT_REFERENCES = 6
+
+/** A page the end card cites, with the url the card itself only shows as a host. */
+export const reportReferenceSchema = z.strictObject({
+  title: z.string().max(300),
+  url: z.url(),
+  host: z.string().max(200),
+  kind: z.enum(['news', 'concept']),
+})
+export type ReportReference = z.infer<typeof reportReferenceSchema>
+
+/** Which voice engine spoke, and what its GPU billed; the worker books the cost as tts spend. */
+export const reportVoiceSchema = z.strictObject({
+  engine: z.enum(['qwen', 'edge']),
+  fallbackUsed: z.boolean(),
+  gpuUsd: z.number().min(0),
+  seconds: z.number().min(0),
+})
+export type ReportVoice = z.infer<typeof reportVoiceSchema>
+
 /** Names, versions, hashes and numbers only: no prompt or script text may appear here. */
 export const reportSchema = z.strictObject({
   jobId: z.string().min(1).max(128),
@@ -208,6 +239,7 @@ export const reportSchema = z.strictObject({
     z.strictObject({ name: z.string().min(1).max(40), ms: countSchema, ok: z.boolean() }),
   ),
   llm: z.array(reportLlmSchema),
+  /** Model spend only: the voice's GPU cost is in `voice.gpuUsd`. */
   totalUsd: z.number().min(0),
   fallbacks: z.array(
     z.strictObject({ sceneId: z.string().min(1).max(80), reason: z.string().max(300) }),
@@ -227,6 +259,8 @@ export const reportSchema = z.strictObject({
     })
     .optional(),
   poster: z.strictObject({ bytes: z.number().int().positive() }).optional(),
+  references: z.array(reportReferenceSchema).max(MAX_REPORT_REFERENCES).default([]),
+  voice: reportVoiceSchema.optional(),
 })
 export type Report = z.infer<typeof reportSchema>
 export type ReportLlm = z.infer<typeof reportLlmSchema>

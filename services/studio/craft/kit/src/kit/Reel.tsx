@@ -29,6 +29,10 @@ const SMEAR = [
   [0.5, 1 / 3],
 ] as const
 
+// The music bed's gain (the bed file sits at -26 LUFS): under the narration, then on the end card.
+const BED_UNDER_VOICE = 0.16
+const BED_END_CARD = 0.3
+
 /** Authored scenes plus the end card, contiguous; the scene before the end card always exits up. */
 export const ALL: CraftScene[] = (() => {
   const body = AUTHORED.filter((s) => s.t0 < DATA.endCardAt - 0.6).map((s) => ({ ...s }))
@@ -154,10 +158,8 @@ export function Reel() {
           interpolate(
             fr,
             [0, 20, end - 10, end + 15, TOTAL_FRAMES - 25, TOTAL_FRAMES],
-            [0, 0.1, 0.1, 0.26, 0.26, 0],
-            {
-              extrapolateRight: 'clamp',
-            },
+            [0, BED_UNDER_VOICE, BED_UNDER_VOICE, BED_END_CARD, BED_END_CARD, 0],
+            { extrapolateRight: 'clamp' },
           )
         }
       />

@@ -1,4 +1,6 @@
 import { fileURLToPath } from 'node:url'
+import { DEFAULT_MUSIC_DIR } from '../craft/engine/music'
+import { qwenEndpoint } from '../pipeline/speech'
 
 type Env = Record<string, string | undefined>
 
@@ -13,6 +15,8 @@ const nonNegative = (v: string | undefined, fallback: number) => {
   const n = v === undefined || v.trim() === '' ? NaN : Number(v)
   return Number.isFinite(n) && n >= 0 ? n : fallback
 }
+
+const nonEmpty = (v: string | undefined) => v?.trim() || null
 
 export type ApiConfig = ReturnType<typeof loadApiConfig>
 
@@ -36,6 +40,9 @@ export function loadApiConfig(env: Env) {
     nodeModules:
       env.STUDIO_NODE_MODULES ?? fileURLToPath(new URL('../node_modules', import.meta.url)),
     musicBed: env.STUDIO_MUSIC_BED ?? null,
+    musicDir: env.STUDIO_MUSIC_DIR ?? DEFAULT_MUSIC_DIR,
+    qwenUrl: qwenEndpoint({ get: (name) => nonEmpty(env[name]) ?? undefined }),
+    qwenToken: nonEmpty(env.CHATTERBOX_TOKEN),
     minFreeMb: nonNegative(env.STUDIO_MIN_FREE_MB, 1000),
     jobTimeoutMs: positive(env.STUDIO_JOB_TIMEOUT_MS, 35 * 60_000),
     retainMs: positive(env.STUDIO_RETAIN_MS, 6 * 60 * 60_000),

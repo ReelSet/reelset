@@ -217,6 +217,51 @@ describe('research client: evidence', () => {
       body: 'The story as the item carried it.',
     })
     expect(body.queries).toEqual([])
+    expect(body.mentions).toHaveLength(1)
+    expect(body.budget).toEqual({
+      maxUsd: 0.15,
+      maxSearches: 4,
+      maxPages: 12,
+      targetChars: 100_000,
+    })
+  })
+
+  it('sends every other mention after the canonical one, without a body', async () => {
+    const svc = fakeService([done([])])
+    await client(svc).evidence({
+      ...job,
+      mentions: [
+        { source: 'hn', url: 'https://news.ycombinator.com/item?id=7', title: 'HN thread' },
+        { source: 'reddit', url: 'https://www.example.com/post' },
+        { source: 'reddit', url: 'https://www.reddit.com/r/x/comments/1' },
+        { source: 'hn', url: 'https://news.ycombinator.com/item?id=7' },
+      ],
+    })
+    const { mentions } = JSON.parse(String(svc.calls[0]!.init.body))
+    expect(mentions).toEqual([
+      {
+        id: 'item-1',
+        source: 'news',
+        url: 'https://www.example.com/post',
+        linkedUrl: 'https://www.example.com/post',
+        title: 'A post',
+        body: 'The story as the item carried it.',
+      },
+      {
+        id: 'item-1:m1',
+        source: 'hn',
+        url: 'https://news.ycombinator.com/item?id=7',
+        linkedUrl: 'https://news.ycombinator.com/item?id=7',
+        title: 'HN thread',
+      },
+      {
+        id: 'item-1:m3',
+        source: 'reddit',
+        url: 'https://www.reddit.com/r/x/comments/1',
+        linkedUrl: 'https://www.reddit.com/r/x/comments/1',
+        title: 'reddit.com',
+      },
+    ])
   })
 
   it('splits long pages into numbered parts', () => {

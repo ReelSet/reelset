@@ -52,6 +52,7 @@ const authored = (over: Partial<AuthorResult> = {}): AuthorResult => ({
 const scriptResult = (over: Partial<ScriptResult> = {}): ScriptResult => ({
   script: { title: 'T', chapters: [], scenes: [], caption: '' },
   references: [],
+  referenceLinks: [],
   urls: new Map(),
   facts: '- [f1] fact',
   end: { name: 'T', subtitle: 'S' },
@@ -82,6 +83,8 @@ function fakeStages(calls: string[], over: Partial<Stages> = {}): Stages {
       engine: 'edge' as const,
       fallbackUsed: false,
       seconds: 10,
+      audioSeconds: 10,
+      gpuUsd: 0,
     }),
     images: mark('images', { images: [], skipped: [], screenshot: 'off' as const, captioned: 0 }),
     broll: mark('broll', { clips: [], skipped: [] }),
@@ -306,6 +309,52 @@ describe('runJob', () => {
     expect(calls).toEqual(['script'])
   })
 
+  it('puts the references and the voice summary in the report', async () => {
+    const link = {
+      host: 'example.com',
+      title: 'A page',
+      url: 'https://example.com/a',
+      kind: 'news' as const,
+    }
+    const { run } = setup({
+      script: async () => scriptResult({ referenceLinks: [link] }),
+      voice: async () => ({
+        timeline: { fps: 30, durationInFrames: 300, scenes: [] },
+        engine: 'qwen' as const,
+        fallbackUsed: false,
+        seconds: 10,
+        audioSeconds: 8.5,
+        gpuUsd: 0.0168,
+      }),
+    })
+    const out = await run()
+    if (out.state !== 'done') throw new Error('expected done')
+    expect(out.report.references).toEqual([link])
+    expect(out.report.voice).toEqual({
+      engine: 'qwen',
+      fallbackUsed: false,
+      gpuUsd: 0.0168,
+      seconds: 8.5,
+    })
+    expect(out.report.totalUsd).toBe(0)
+  })
+
+  it('leaves the references out of the report of a script the gate stopped', async () => {
+    const { run } = setup({
+      script: async () =>
+        scriptResult({
+          gate: { ok: false, reasons: ['citations'], warnings: [] },
+          referenceLinks: [
+            { host: 'example.com', title: 'A', url: 'https://example.com/a', kind: 'news' },
+          ],
+        }),
+    })
+    const out = await run()
+    if (out.state !== 'gated') throw new Error('expected gated')
+    expect(out.report.references).toEqual([])
+    expect(out.report.voice).toBeUndefined()
+  })
+
   it('collects warnings from the stages', async () => {
     const { run } = setup({
       voice: async () => ({
@@ -313,6 +362,8 @@ describe('runJob', () => {
         engine: 'edge' as const,
         fallbackUsed: true,
         seconds: 10,
+        audioSeconds: 10,
+        gpuUsd: 0,
       }),
       assemble: async () => ({
         reel: {

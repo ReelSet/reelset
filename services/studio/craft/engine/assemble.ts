@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { copyFile, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
+import type { Logger } from 'pino'
 import type { CraftProfileConfig } from '../../contract/job'
 import { craftData } from '../kit/src/kit/job-data'
 import { styleFromProfile, type Broll, type Img, type ReelData } from '../kit/src/kit/types'
@@ -8,6 +9,7 @@ import { installKit } from '../kit/install'
 import type { AuthorReel, AuthorResult } from './author/types'
 import type { StudioClip } from './broll'
 import { defaultExec, type Exec, type StudioImage } from './images'
+import { chooseBed } from './music'
 import type { Timeline } from './voice'
 
 const SCENE_ID = /^[a-z][a-zA-Z0-9]{1,23}$/
@@ -30,13 +32,16 @@ const TSCONFIG = {
 }
 
 export type AssembleInput = {
+  jobId: string
   jobDir: string
   /** Folders the earlier stages filled inside the job dir; they become `public/<name>`. */
   assets: Partial<Record<(typeof ASSET_DIRS)[number], string>>
   /** A node_modules to share with the project, or null when the caller provides one. */
   nodeModules: string | null
-  /** The music bed to copy, or null for a silent one. */
+  /** One bed file to use whatever the job id, or null to pick from `musicDir`. */
   musicBed: string | null
+  /** The folder of `bed*.m4a` files one is picked from by job id, or null for a silent bed. */
+  musicDir: string | null
   kit: CraftProfileConfig['kit']
   timeline: Timeline
   end: { name: string; subtitle: string }
@@ -52,6 +57,7 @@ export type AssembleInput = {
 export type AssembleDeps = {
   link?: (source: string, dest: string) => Promise<void>
   exec?: Exec
+  logger?: Logger
 }
 
 export type Assembled = {
@@ -127,13 +133,21 @@ export async function assembleProject(
 
   const bed = join(publicDir, 'music', 'bed.m4a')
   await mkdir(dirname(bed), { recursive: true })
-  if (input.musicBed) await copyFile(input.musicBed, bed)
-  else {
+  const chosen = await chooseBed({
+    jobId: input.jobId,
+    override: input.musicBed,
+    dir: input.musicDir,
+  })
+  if (chosen) {
+    await copyFile(chosen.file, bed)
+    deps.logger?.info({ jobId: input.jobId, stage: 'assemble', bed: chosen.name }, 'music bed')
+  } else {
     await exec('ffmpeg', [
       ...['-y', '-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'],
       ...['-t', String(BED_SECONDS), '-c:a', 'aac', bed],
     ])
     warnings.push('no-music-bed')
+    deps.logger?.warn({ jobId: input.jobId, stage: 'assemble' }, 'no music bed found, silent bed')
   }
 
   const keys = imageKeys(input.images)

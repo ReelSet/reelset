@@ -78,6 +78,14 @@ Only `/etc/reelset/studio.env` holds them: `DEEPSEEK_API_KEY`, `CLAUDE_API_KEY`,
 `TUNNEL_TOKEN`. The box has no database credential and no Pexels key.
 
 - `install.sh` only counts the names (`grep -c`), never reads a value.
+- Optional, for profiles with `voice.engine: qwen` (set by hand in the same file; no value belongs
+  in the repo): `QWEN_TTS_URL` (the deployed `reelset-qwen-tts` web address; `QWEN_DEV_URL` also
+  works, with its `-web-dev` suffix rewritten to `-web`) and `CHATTERBOX_TOKEN` (the bearer token
+  that app checks). Without both, a Qwen profile uses edge when it names `fallback: 'edge'` and
+  fails the voice stage otherwise. `install.sh` does not require them.
+- Optional music settings: `STUDIO_MUSIC_DIR` (default: `craft/audio/music` inside the synced app,
+  which holds the four classic beds, one picked per job by `crc32(jobId) % count`) and
+  `STUDIO_MUSIC_BED` (one file that wins over the folder).
 - The research service reads `ANTHROPIC_API_KEY`, `RESEARCH_TOKEN` and `SEARXNG_SECRET`. They are
   derived at start-up into `/run/research/.env` (tmpfs, mode 600, linked as the compose `.env`):
   `CLAUDE_API_KEY` becomes `ANTHROPIC_API_KEY`, and `STUDIO_BOX_TOKEN` is also the research bearer

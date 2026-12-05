@@ -94,7 +94,10 @@ export const QWEN_TAKES: QwenTakes = {
   },
 }
 
-export function qwenRequest(segments: string[], voice: string = QWEN_VOICE): Record<string, unknown> {
+export function qwenRequest(
+  segments: string[],
+  voice: string = QWEN_VOICE,
+): Record<string, unknown> {
   return {
     segments,
     voice,
@@ -169,24 +172,40 @@ const hostOf = (url: string): string | null => {
   }
 }
 
+export type ReferenceLink = Reference & { url: string; kind: 'news' | 'concept' }
+
 /** The pages the script cites, in the order they are first cited, one per page, for the closing card. */
+export function referenceLinksFor(
+  script: Pick<StudioScript, 'scenes'>,
+  ledger: Pick<FactLedger, 'facts' | 'documents'>,
+): ReferenceLink[] {
+  const fact = new Map(ledger.facts.map((f) => [f.id, f]))
+  const document = new Map(ledger.documents.map((d) => [d.url, d]))
+  const seen = new Set<string>()
+  const out: ReferenceLink[] = []
+  for (const scene of script.scenes) {
+    for (const id of scene.facts) {
+      const cited = fact.get(id)
+      const url = cited?.sourceUrl
+      if (!cited || !url || seen.has(url)) continue
+      const host = hostOf(url)
+      if (!host) continue
+      seen.add(url)
+      const doc = document.get(url)
+      out.push({
+        host,
+        title: (doc?.title ?? '').trim() || host,
+        url,
+        kind: doc?.kind ?? cited.kind,
+      })
+    }
+  }
+  return out.slice(0, MAX_REFERENCES)
+}
+
 export function referencesFor(
   script: Pick<StudioScript, 'scenes'>,
   ledger: Pick<FactLedger, 'facts' | 'documents'>,
 ): Reference[] {
-  const factUrl = new Map(ledger.facts.map((f) => [f.id, f.sourceUrl]))
-  const title = new Map(ledger.documents.map((d) => [d.url, d.title]))
-  const seen = new Set<string>()
-  const out: Reference[] = []
-  for (const scene of script.scenes) {
-    for (const id of scene.facts) {
-      const url = factUrl.get(id)
-      if (!url || seen.has(url)) continue
-      const host = hostOf(url)
-      if (!host) continue
-      seen.add(url)
-      out.push({ host, title: (title.get(url) ?? '').trim() || host })
-    }
-  }
-  return out.slice(0, MAX_REFERENCES)
+  return referenceLinksFor(script, ledger).map(({ host, title }) => ({ host, title }))
 }

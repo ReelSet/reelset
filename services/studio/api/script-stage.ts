@@ -8,7 +8,7 @@ import { runBackground } from '../pipeline/background'
 import { runPlan } from '../pipeline/plan'
 import { runScript } from '../pipeline/script'
 import { STUDIO_LIMITS, type FactLedger } from '../pipeline/shared'
-import { referencesFor } from '../pipeline/speech'
+import { referenceLinksFor } from '../pipeline/speech'
 import type { ResearchClient } from './research'
 
 const MAX_SUBTITLE = 100
@@ -91,6 +91,7 @@ function gatedByFacts(rule: string, title: string): ScriptResult {
   return {
     script: { title, chapters: [], scenes: [], caption: '' },
     references: [],
+    referenceLinks: [],
     urls: new Map(),
     facts: '',
     end: { name: title, subtitle: '' },
@@ -123,6 +124,7 @@ export function createScriptStage(deps: ScriptStageDeps): Stages['script'] {
       ...item,
       source: job.source,
       evidence: job.evidence,
+      mentions: job.mentions,
     })
     if (!evidence) throw new ScriptStageError('no_evidence')
     aborted()
@@ -174,9 +176,11 @@ export function createScriptStage(deps: ScriptStageDeps): Stages['script'] {
     const script = review.run.reviewed.script
     const ledger = facts.ledger
     const urls = new Map(ledger.documents.map((d) => [d.title.trim() || d.url, d.url]))
+    const referenceLinks = referenceLinksFor(script, ledger)
     const result: ScriptResult = {
       script,
-      references: referencesFor(script, ledger),
+      references: referenceLinks.map(({ host, title }) => ({ host, title })),
+      referenceLinks,
       urls,
       facts: factsText(ledger),
       end: { name: script.title, subtitle: subtitleOf(hook.hook.chosen.text) },

@@ -245,6 +245,21 @@ describe('studioCraftJobSchema', () => {
     const parsed = studioCraftJobSchema.parse(j)
     expect(parsed.broll[0]!.id).toBe('123')
   })
+
+  it('takes mentions as an optional list of at most ten with a strict shape', () => {
+    expect(studioCraftJobSchema.parse(job()).mentions).toBeUndefined()
+    const mention = { source: 'hn', url: 'https://news.ycombinator.com/item?id=1' }
+    const ok = studioCraftJobSchema.parse({
+      ...job(),
+      mentions: [mention, { ...mention, title: 'T' }],
+    })
+    expect(ok.mentions).toHaveLength(2)
+    const parse = (mentions: unknown) => studioCraftJobSchema.safeParse({ ...job(), mentions })
+    expect(parse(Array(11).fill(mention)).success).toBe(false)
+    expect(parse([{ ...mention, source: 'blog' }]).success).toBe(false)
+    expect(parse([{ ...mention, url: 'nope' }]).success).toBe(false)
+    expect(parse([{ ...mention, extra: 1 }]).success).toBe(false)
+  })
 })
 
 describe('box contract', () => {
@@ -289,6 +304,27 @@ describe('box contract', () => {
     expect(reportSchema.safeParse(report()).success).toBe(true)
     const { video, poster, ...minimal } = report()
     expect(reportSchema.safeParse(minimal).success).toBe(true)
+  })
+
+  it('has no references or voice on an older report and fills the list in', () => {
+    const parsed = reportSchema.parse(report())
+    expect(parsed.references).toEqual([])
+    expect(parsed.voice).toBeUndefined()
+  })
+
+  it('takes references and the voice summary', () => {
+    const ref = { title: 'T', url: 'https://example.com/a', host: 'example.com', kind: 'news' }
+    const voice = { engine: 'qwen', fallbackUsed: false, gpuUsd: 0.02, seconds: 80 }
+    expect(reportSchema.safeParse({ ...report(), references: [ref], voice }).success).toBe(true)
+    expect(reportSchema.safeParse({ ...report(), references: Array(7).fill(ref) }).success).toBe(
+      false,
+    )
+    expect(
+      reportSchema.safeParse({ ...report(), references: [{ ...ref, kind: 'x' }] }).success,
+    ).toBe(false)
+    expect(reportSchema.safeParse({ ...report(), voice: { ...voice, engine: 'x' } }).success).toBe(
+      false,
+    )
   })
 
   it('is strict so prompt text cannot ride along', () => {
