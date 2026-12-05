@@ -1,0 +1,38 @@
+{
+  "chosen": {
+    "text": "The National Security Agency wants its systems on new encryption, years before anyone can break the old kind. The move itself takes years, so the clock is already running.",
+    "strategy": "bold-claim",
+    "uses": ["n1", "n2", "n3"]
+  },
+  "candidates": [
+    {
+      "n": 1,
+      "strategy": "bold-claim",
+      "text": "The National Security Agency wants its systems on new encryption, years before anyone can break the old kind. The move itself takes years, so the clock is already running.",
+      "uses": ["n1", "n2", "n3"],
+      "problems": [],
+      "reframe": 3,
+      "plain": 3
+    },
+    {
+      "n": 2,
+      "strategy": "contradiction",
+      "text": "Current encryption has not been broken, and the National Security Agency still asks for a switch. Both are true, because stolen data can wait years for a machine that opens it.",
+      "uses": ["n2", "n1", "n4"],
+      "problems": [],
+      "reframe": 3,
+      "plain": 2
+    },
+    {
+      "n": 3,
+      "strategy": "time-bomb",
+      "text": "A thief can copy scrambled data today and read it years from now. That is why the National Security Agency wants new encryption before the old kind fails.",
+      "uses": ["n4", "n1"],
+      "problems": [],
+      "reframe": 2,
+      "plain": 2
+    }
+  ],
+  "style": "bold-claim",
+  "canned": true
+}

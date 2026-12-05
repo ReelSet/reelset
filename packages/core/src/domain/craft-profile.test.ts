@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CRAFT_OPTIONAL_PROMPT_SLOTS,
   CRAFT_PROMPT_SLOTS,
+  CRAFT_SLOT_KINDS,
   CRAFT_SUPPORTED_KIT_VERSIONS,
   craftProfileSchema,
   llmModelInputSchema,
@@ -87,6 +89,36 @@ describe('craftProfileSchema', () => {
     expect(craftProfileSchema.safeParse(cfg).success).toBe(true)
     expect(CRAFT_SUPPORTED_KIT_VERSIONS).toContain(1)
     expect(CRAFT_SUPPORTED_KIT_VERSIONS).not.toContain(99)
+  })
+})
+
+describe('optional prompt slots', () => {
+  it('lists the slots that existing profiles do not have to pin', () => {
+    expect([...CRAFT_OPTIONAL_PROMPT_SLOTS].sort()).toEqual([
+      'planFeedbackInvalid',
+      'planFeedbackNotJson',
+      'reelContext',
+    ])
+    for (const slot of CRAFT_OPTIONAL_PROMPT_SLOTS) {
+      expect(CRAFT_PROMPT_SLOTS as readonly string[]).not.toContain(slot)
+      expect(CRAFT_SLOT_KINDS[slot]).toBe('task')
+    }
+  })
+
+  it('keeps a profile without them valid and accepts them when pinned', () => {
+    expect(craftProfileSchema.safeParse(craftProfileFixture()).success).toBe(true)
+    const cfg = craftProfileFixture() as unknown as { prompts: Record<string, string> }
+    cfg.prompts['reelContext'] = 'craft.reelContext@2'
+    cfg.prompts['planFeedbackInvalid'] = 'craft.planFeedback.invalid@1'
+    cfg.prompts['planFeedbackNotJson'] = 'craft.planFeedback.notJson@1'
+    const parsed = craftProfileSchema.safeParse(cfg)
+    expect(parsed.success).toBe(true)
+  })
+
+  it('still pins them as name@version', () => {
+    const cfg = craftProfileFixture() as unknown as { prompts: Record<string, string> }
+    cfg.prompts['reelContext'] = 'craft.reelContext'
+    expect(craftProfileSchema.safeParse(cfg).success).toBe(false)
   })
 })
 

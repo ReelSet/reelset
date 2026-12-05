@@ -98,6 +98,37 @@ describe('resolveCraftProfile', () => {
     expect(out.promptSetHash).toBe(await promptSetHash(out.prompts))
   })
 
+  it('resolves optional prompt slots only when the profile pins them', async () => {
+    const config = craftProfileFixture() as unknown as { prompts: Record<string, string> }
+    config.prompts['reelContext'] = 'craft.reelContext@3'
+    const w = await world({}, config as never)
+    const content = `${SENTINEL} reelContext`
+    w.prompts.push({
+      name: 'craft.reelContext',
+      version: 3,
+      kind: 'task',
+      content,
+      sha256: await sha256Hex(content),
+    })
+    const out = await resolveCraftProfile(dbFor(w), 'craft-ds', silent)
+    expect(Object.keys(out.prompts).sort()).toEqual([...CRAFT_PROMPT_SLOTS, 'reelContext'].sort())
+    expect(out.prompts.reelContext).toMatchObject({ name: 'craft.reelContext', version: 3 })
+    expect(out.promptSetHash).toBe(await promptSetHash(out.prompts))
+
+    const plain = await resolveCraftProfile(dbFor(await world()), 'craft-ds', silent)
+    expect('reelContext' in plain.prompts).toBe(false)
+  })
+
+  it('fails with prompt_missing for a pinned optional slot whose version is absent', async () => {
+    const config = craftProfileFixture() as unknown as { prompts: Record<string, string> }
+    config.prompts['planFeedbackInvalid'] = 'craft.planFeedback.invalid@1'
+    const err = await reasonOf(
+      resolveCraftProfile(dbFor(await world({}, config as never)), 'craft-ds', silent),
+    )
+    expect(err.reason).toBe('prompt_missing')
+    expect(err.message).toContain('planFeedbackInvalid')
+  })
+
   it('fails with profile_missing when no active version exists', async () => {
     const err = await reasonOf(
       resolveCraftProfile(dbFor(await world({ profile: null })), 'craft-ds', silent),

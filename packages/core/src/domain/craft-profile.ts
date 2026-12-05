@@ -13,7 +13,16 @@ export const CRAFT_PROMPT_SLOTS = [
   'reviewTask',
   'imageCaptionTask',
 ] as const
-export type PromptSlot = (typeof CRAFT_PROMPT_SLOTS)[number]
+export type RequiredPromptSlot = (typeof CRAFT_PROMPT_SLOTS)[number]
+
+/** Slots a profile may pin; without them the engine keeps its built-in data labels. */
+export const CRAFT_OPTIONAL_PROMPT_SLOTS = [
+  'reelContext',
+  'planFeedbackInvalid',
+  'planFeedbackNotJson',
+] as const
+export type OptionalPromptSlot = (typeof CRAFT_OPTIONAL_PROMPT_SLOTS)[number]
+export type PromptSlot = RequiredPromptSlot | OptionalPromptSlot
 
 export const STUDIO_PROMPT_KINDS = ['system', 'guide', 'example', 'task'] as const
 export type StudioPromptKind = (typeof STUDIO_PROMPT_KINDS)[number]
@@ -27,6 +36,9 @@ export const CRAFT_SLOT_KINDS: Record<PromptSlot, StudioPromptKind> = {
   fixTask: 'task',
   reviewTask: 'task',
   imageCaptionTask: 'task',
+  reelContext: 'task',
+  planFeedbackInvalid: 'task',
+  planFeedbackNotJson: 'task',
 }
 
 export const CRAFT_ROLES = ['planner', 'writer', 'fixer', 'reviewer', 'imageCaption'] as const
@@ -85,6 +97,9 @@ export const craftProfileSchema = z.strictObject({
     fixTask: promptPinSchema,
     reviewTask: promptPinSchema,
     imageCaptionTask: promptPinSchema,
+    reelContext: promptPinSchema.optional(),
+    planFeedbackInvalid: promptPinSchema.optional(),
+    planFeedbackNotJson: promptPinSchema.optional(),
   }),
   stages: z.strictObject({
     screenshot: z.boolean(),
@@ -146,6 +161,9 @@ export type LlmModelInput = z.infer<typeof llmModelInputSchema>
 export type ResolvedModel = Omit<LlmModelInput, 'enabled'>
 
 export type ResolvedPrompt = { name: string; version: number; sha256: string; content: string }
+
+export type ResolvedPrompts = Record<RequiredPromptSlot, ResolvedPrompt> &
+  Partial<Record<OptionalPromptSlot, ResolvedPrompt>>
 
 /** Stable over slot order; hashes pins and content hashes, so it moves exactly when a prompt does. */
 export function promptSetHash(prompts: Record<string, ResolvedPrompt>): Promise<string> {

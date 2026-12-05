@@ -1,0 +1,135 @@
+{
+  "facts": [
+    {
+      "id": "n1",
+      "kind": "news",
+      "claim": "The National Security Agency told owners of national security systems to begin moving to post-quantum cryptography.",
+      "quote": "The National Security Agency told owners of national security systems to begin moving to post-quantum cryptography.",
+      "sourceUrl": "https://canned.example/news/nsa-advisory"
+    },
+    {
+      "id": "n2",
+      "kind": "news",
+      "claim": "The agency said recent advances in quantum computing do not pose an immediate, widespread threat to national security systems.",
+      "quote": "The agency said recent advances in quantum computing do not pose an immediate, widespread threat to national security systems.",
+      "sourceUrl": "https://canned.example/news/nsa-no-immediate-threat",
+      "counterweight": true
+    },
+    {
+      "id": "n3",
+      "kind": "news",
+      "claim": "The agency said moving to quantum-resistant algorithms will take years and must be planned now.",
+      "quote": "The agency said the move to quantum-resistant algorithms will take years and must be planned now.",
+      "sourceUrl": "https://canned.example/news/nsa-advisory"
+    },
+    {
+      "id": "n4",
+      "kind": "news",
+      "claim": "Encrypted data stolen today could be read later once quantum computers can break current encryption.",
+      "quote": "Encrypted data stolen today could be read later once quantum computers can break current encryption.",
+      "sourceUrl": "https://canned.example/news/nsa-no-immediate-threat"
+    },
+    {
+      "id": "n5",
+      "kind": "news",
+      "claim": "The agency advised moving systems that protect long-lived secrets to post-quantum cryptography first.",
+      "quote": "Systems that protect long-lived secrets should be moved to post-quantum cryptography first, the agency advised.",
+      "sourceUrl": "https://canned.example/news/nsa-advisory"
+    },
+    {
+      "id": "n6",
+      "kind": "news",
+      "claim": "The guidance covers software, networking equipment and cloud services used by national security systems.",
+      "quote": "The guidance covers software, networking equipment and cloud services used by national security systems.",
+      "sourceUrl": "https://canned.example/news/nsa-advisory"
+    },
+    {
+      "id": "n7",
+      "kind": "news",
+      "claim": "Vendors are expected to support approved post-quantum algorithms in new products.",
+      "quote": "Vendors are expected to support approved post-quantum algorithms in new products.",
+      "sourceUrl": "https://canned.example/news/nsa-advisory"
+    },
+    {
+      "id": "c1",
+      "kind": "concept",
+      "claim": "Public-key encryption lets anyone lock a message with a public key, but only the matching private key can unlock it.",
+      "quote": "Public-key encryption lets anyone lock a message with a public key, but only the holder of the matching private key can unlock it.",
+      "sourceUrl": "https://canned.example/explainers/public-key"
+    },
+    {
+      "id": "c2",
+      "kind": "concept",
+      "claim": "RSA security rests on multiplying two large prime numbers being easy while factoring the product is very hard for ordinary computers.",
+      "quote": "RSA security rests on the fact that multiplying two large prime numbers is easy, but factoring their product is very hard for ordinary computers.",
+      "sourceUrl": "https://canned.example/explainers/public-key"
+    },
+    {
+      "id": "c3",
+      "kind": "concept",
+      "claim": "A qubit can hold a combination of 0 and 1 at once, called superposition.",
+      "quote": "A qubit can be in a combination of 0 and 1 at the same time, which is called superposition.",
+      "sourceUrl": "https://canned.example/explainers/quantum"
+    },
+    {
+      "id": "c4",
+      "kind": "concept",
+      "claim": "Shor's algorithm lets a large quantum computer factor big numbers far faster than known methods on ordinary computers.",
+      "quote": "Shor's algorithm lets a large quantum computer factor big numbers far faster than any known method on an ordinary computer.",
+      "sourceUrl": "https://canned.example/explainers/quantum"
+    },
+    {
+      "id": "c5",
+      "kind": "concept",
+      "claim": "In a harvest now, decrypt later attack, an adversary records encrypted traffic today and decrypts it later with a quantum computer.",
+      "quote": "In a harvest now, decrypt later attack, an adversary records encrypted traffic today and decrypts it once a powerful enough quantum computer exists.",
+      "sourceUrl": "https://canned.example/explainers/harvest-now"
+    },
+    {
+      "id": "c6",
+      "kind": "concept",
+      "claim": "NIST published its first post-quantum standards in August 2024, including ML-KEM for key establishment and ML-DSA for digital signatures.",
+      "quote": "In August 2024, NIST published its first post-quantum cryptography standards, including ML-KEM for key establishment and ML-DSA for digital signatures.",
+      "sourceUrl": "https://canned.example/explainers/nist-standards"
+    },
+    {
+      "id": "c7",
+      "kind": "concept",
+      "claim": "ML-KEM relies on lattice problems that no known quantum algorithm solves efficiently.",
+      "quote": "ML-KEM is based on lattice problems, which no known quantum algorithm solves efficiently.",
+      "sourceUrl": "https://canned.example/explainers/nist-standards"
+    }
+  ],
+  "documents": [
+    {
+      "url": "https://canned.example/news/nsa-advisory",
+      "title": "Canned sample: NSA advisory on post-quantum cryptography",
+      "kind": "news"
+    },
+    {
+      "url": "https://canned.example/news/nsa-no-immediate-threat",
+      "title": "Canned sample: NSA release on the quantum threat",
+      "kind": "news"
+    },
+    {
+      "url": "https://canned.example/explainers/public-key",
+      "title": "Canned sample: how public-key encryption works",
+      "kind": "concept"
+    },
+    {
+      "url": "https://canned.example/explainers/quantum",
+      "title": "Canned sample: qubits and Shor's algorithm",
+      "kind": "concept"
+    },
+    {
+      "url": "https://canned.example/explainers/harvest-now",
+      "title": "Canned sample: harvest now, decrypt later",
+      "kind": "concept"
+    },
+    {
+      "url": "https://canned.example/explainers/nist-standards",
+      "title": "Canned sample: NIST post-quantum standards",
+      "kind": "concept"
+    }
+  ]
+}

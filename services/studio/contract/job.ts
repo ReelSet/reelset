@@ -10,7 +10,12 @@ export const PROMPT_SLOTS = [
   'reviewTask',
   'imageCaptionTask',
 ] as const
-export type PromptSlot = (typeof PROMPT_SLOTS)[number]
+export const OPTIONAL_PROMPT_SLOTS = [
+  'reelContext',
+  'planFeedbackInvalid',
+  'planFeedbackNotJson',
+] as const
+export type PromptSlot = (typeof PROMPT_SLOTS)[number] | (typeof OPTIONAL_PROMPT_SLOTS)[number]
 
 export const SOURCES = ['hn', 'github', 'news', 'reddit', 'youtube', 'papers'] as const
 
@@ -53,6 +58,9 @@ export const craftProfileSchema = z.strictObject({
     fixTask: promptPinSchema,
     reviewTask: promptPinSchema,
     imageCaptionTask: promptPinSchema,
+    reelContext: promptPinSchema.optional(),
+    planFeedbackInvalid: promptPinSchema.optional(),
+    planFeedbackNotJson: promptPinSchema.optional(),
   }),
   stages: z.strictObject({
     screenshot: z.boolean(),
@@ -148,7 +156,19 @@ export const studioCraftJobSchema = z.strictObject({
   broll: z.array(brollPickSchema).max(20),
   profile: craftProfileSchema,
   models: z.record(z.string(), modelCardSchema),
-  prompts: z.record(z.enum(PROMPT_SLOTS), resolvedPromptSchema),
+  prompts: z.strictObject({
+    system: resolvedPromptSchema,
+    guide: resolvedPromptSchema,
+    examples: resolvedPromptSchema,
+    planTask: resolvedPromptSchema,
+    sceneTask: resolvedPromptSchema,
+    fixTask: resolvedPromptSchema,
+    reviewTask: resolvedPromptSchema,
+    imageCaptionTask: resolvedPromptSchema,
+    reelContext: resolvedPromptSchema.optional(),
+    planFeedbackInvalid: resolvedPromptSchema.optional(),
+    planFeedbackNotJson: resolvedPromptSchema.optional(),
+  }),
   promptSet: z.string().regex(/^[0-9a-f]{64}$/),
 })
 export type StudioCraftJob = z.infer<typeof studioCraftJobSchema>

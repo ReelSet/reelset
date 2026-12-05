@@ -1,0 +1,83 @@
+{
+  "bigQuestion": "If the NSA says to switch to new encryption right now, what is so wrong with the old locks that protect everything we do online?",
+  "reusedIdea": "A lock made of math is easy to snap shut and brutally slow to pick open, until a new kind of machine changes the math.",
+  "steps": [
+    {
+      "id": "nsasaid",
+      "concept": "What the NSA said, and what it did not say",
+      "gloss": "The NSA told owners of national security systems to move to new locks, and a second release said recent advances pose no immediate, widespread threat. It is a to-do list, not a panic button. So what are the new locks?",
+      "needs": {
+        "newsFactHint": "the NSA advice to move to post-quantum cryptography and the release saying there is no immediate, widespread threat",
+        "conceptQuery": "why governments want post-quantum cryptography explained simply"
+      },
+      "visual": "The press release headline on screen, then the NSA seal"
+    },
+    {
+      "id": "lockofmath",
+      "concept": "Public-key encryption",
+      "gloss": "A lock anyone can close but only you can open, built from a math problem that is easy one way and brutally slow to undo. So why can nobody just undo it today?",
+      "needs": {
+        "conceptQuery": "how RSA public-key encryption works explained simply",
+        "newsFactHint": "the NSA advice to move to post-quantum cryptography, which is why the old locks matter today"
+      },
+      "visual": "A key and a lock drawn side by side"
+    },
+    {
+      "id": "slowundo",
+      "concept": "Why the old lock holds today",
+      "gloss": "Today's computers would need an absurd amount of time to undo the math, so the lock is safe in practice. But what if a different kind of machine did not have to spin the wheel one position at a time?",
+      "needs": {
+        "conceptQuery": "why factoring large numbers is hard for classical computers"
+      },
+      "visual": "A progress bar creeping forward on one ordinary computer"
+    },
+    {
+      "id": "quantumshortcut",
+      "concept": "Why a quantum computer undoes it",
+      "gloss": "A quantum computer can try many answers at once and use a trick called Shor's algorithm to find the secret numbers quickly. If that machine is not built yet, why worry today?",
+      "needs": {
+        "conceptQuery": "Shor's algorithm explained simply"
+      },
+      "visual": "The same progress bar finishing early on a quantum computer"
+    },
+    {
+      "id": "copynow",
+      "concept": "Copy now, open later",
+      "gloss": "Someone can record locked messages today and keep them until a quantum computer exists, so secrets that must last for years are at risk already. So what did the NSA actually say, and how worried should we be?",
+      "needs": {
+        "conceptQuery": "harvest now decrypt later attack explained",
+        "newsFactHint": "the NSA warning that data copied today could be read once a quantum computer exists"
+      },
+      "visual": "Encrypted files being copied into a storage box"
+    },
+    {
+      "id": "newlocks",
+      "concept": "Post-quantum cryptography",
+      "gloss": "New locks built on different math problems that quantum computers are not known to shortcut. NIST has already published standards for them. So how do we swap them in?",
+      "needs": {
+        "conceptQuery": "NIST post-quantum cryptography standards ML-KEM",
+        "newsFactHint": "the NSA guidance to adopt the new post-quantum standards"
+      },
+      "visual": "An old lock swapped for a new one"
+    },
+    {
+      "id": "todoladder",
+      "concept": "The to-do ladder",
+      "gloss": "Find where old locks are used, protect the longest-lived secrets first, and swap in the new locks step by step.",
+      "needs": {
+        "newsFactHint": "the NSA timeline and steps for moving systems to post-quantum cryptography"
+      },
+      "visual": "A checklist with three lines: find, rank, replace"
+    }
+  ],
+  "conceptQueries": [
+    "how RSA public-key encryption works explained simply",
+    "why factoring large numbers is hard for classical computers",
+    "Shor's algorithm explained simply",
+    "harvest now decrypt later attack explained",
+    "NIST post-quantum cryptography standards ML-KEM",
+    "why governments want post-quantum cryptography explained simply"
+  ],
+  "counterweight": "A second NSA release says recent advances pose no immediate, widespread threat to national security systems.",
+  "comparison": null
+}

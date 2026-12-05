@@ -1,0 +1,38 @@
+[Unit]
+Description=Craft render server (sandboxed: Chrome, Remotion and FFmpeg on loopback, no outbound network)
+After=network.target
+
+[Service]
+Type=simple
+User=studio
+Group=studio
+WorkingDirectory=/opt/studio/app
+EnvironmentFile=-/opt/studio/paths.env
+Environment=NODE_ENV=production
+Environment=STUDIO_PROJECT_ROOTS=/srv/studio/jobs
+Environment=RENDER_HOST=127.0.0.1
+Environment=RENDER_PORT=3123
+Environment=RENDER_SLOTS=1
+Environment=RENDER_CONCURRENCY=2
+Environment=SHEET_CONCURRENCY=2
+Environment=RENDER_TIMEOUT_MS=900000
+Environment=ENCODE_TIMEOUT_MS=600000
+ExecStart=/usr/bin/env node --import tsx craft/render/server.ts
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=20
+
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+MemoryHigh=2200M
+MemoryMax=2560M
+Nice=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

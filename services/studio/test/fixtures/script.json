@@ -1,0 +1,81 @@
+{
+  "title": "Why governments are changing their encryption",
+  "chapters": [
+    "LOCK",
+    "QUANTUM",
+    "HARVEST",
+    "STANDARDS"
+  ],
+  "scenes": [
+    {
+      "id": "hook",
+      "theme": "dark",
+      "chapter": -1,
+      "text": "@point The National Security Agency has a *warning.* / @one_up Start moving to new *encryption.* / @present It told owners of national security systems. / @think The worry is simple. / @grimace Stolen data that looks like noise / today could be *readable* later.",
+      "facts": [
+        "n1",
+        "n4"
+      ]
+    },
+    {
+      "id": "lock",
+      "theme": "light",
+      "chapter": 0,
+      "text": "@present A *public* key locks a message. / @point Only the matching *private* key / @one_up can unlock it. / @thumbs_up Nobody else can open it. / @point Anyone can send you a locked message. / @think Only *you* can read it. / @present That is called public-key encryption.",
+      "facts": [
+        "c1"
+      ]
+    },
+    {
+      "id": "math",
+      "theme": "dark",
+      "chapter": 1,
+      "text": "@think That lock rests on a math trick. / @present Multiplying two large prime numbers is *easy.* / @grimace But factoring the product is very *hard* / @point for ordinary computers. / @stop A large quantum computer / @present running Shor's algorithm / @one_up could do it far *faster.*",
+      "facts": [
+        "c2",
+        "c4"
+      ]
+    },
+    {
+      "id": "harvest",
+      "theme": "light",
+      "chapter": 2,
+      "text": "@point Some attackers record encrypted traffic *today.* / @think They cannot read it yet. / @present Later, they decrypt it / @one_up with a quantum computer. / @grimace The name is harvest now, decrypt *later.*",
+      "facts": [
+        "c5",
+        "n4"
+      ]
+    },
+    {
+      "id": "calm",
+      "theme": "dark",
+      "chapter": 2,
+      "text": "@present The agency also said recent advances / @one_up in quantum computing do not pose / @shrug an *immediate,* widespread threat / @point to national security systems. / @stop But the move will take *years.* / @one_up It must be planned *now.*",
+      "facts": [
+        "n2",
+        "n3"
+      ]
+    },
+    {
+      "id": "standards",
+      "theme": "light",
+      "chapter": 3,
+      "text": "@present NIST published its first / @point post-quantum standards in August *2024.* / @one_up One of them is ML-KEM. / @think It relies on lattice problems / @thumbs_up that no known quantum algorithm / @point solves it *efficiently.*",
+      "facts": [
+        "c6",
+        "c7"
+      ]
+    },
+    {
+      "id": "outro",
+      "theme": "dark",
+      "chapter": -1,
+      "text": "@point So the agency advised a *first* step. / @one_up Start with systems that protect long-lived *secrets.* / @present Vendors are expected to support / @point approved post-quantum algorithms / @thumbs_up in new *products.*",
+      "facts": [
+        "n5",
+        "n7"
+      ]
+    }
+  ],
+  "caption": "A message nobody can read today can still be read tomorrow. How the math lock works, why a quantum computer changes it, and why the National Security Agency says switch now, without panic.\n#cryptography #quantumcomputing #postquantum #cybersecurity #learnontiktok"
+}

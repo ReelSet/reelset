@@ -1,6 +1,7 @@
 import { sql } from 'kysely'
 import type { Database } from '../db/client'
 import {
+  CRAFT_OPTIONAL_PROMPT_SLOTS,
   CRAFT_PROMPT_SLOTS,
   CRAFT_SLOT_KINDS,
   CRAFT_SUPPORTED_KIT_VERSIONS,
@@ -13,6 +14,7 @@ import {
   type PromptSlot,
   type ResolvedModel,
   type ResolvedPrompt,
+  type ResolvedPrompts,
 } from '../domain/craft-profile'
 import { sha256Hex } from '../domain/hash'
 import type { Logger } from '../lib/logger'
@@ -45,7 +47,7 @@ export type ResolvedCraftProfile = {
   version: number
   profile: CraftProfileConfig
   models: Record<string, ResolvedModel>
-  prompts: Record<PromptSlot, ResolvedPrompt>
+  prompts: ResolvedPrompts
   promptSetHash: string
 }
 
@@ -135,9 +137,13 @@ async function resolve(
     models[model.id] = card
   }
 
-  const pins = CRAFT_PROMPT_SLOTS.map((slot) => ({
+  const pinned: PromptSlot[] = [
+    ...CRAFT_PROMPT_SLOTS,
+    ...CRAFT_OPTIONAL_PROMPT_SLOTS.filter((slot) => profile.prompts[slot] !== undefined),
+  ]
+  const pins = pinned.map((slot) => ({
     slot,
-    ...parsePromptPin(profile.prompts[slot]),
+    ...parsePromptPin(profile.prompts[slot] as string),
   }))
   const promptRows = await db
     .selectFrom('studio_prompt')
@@ -146,7 +152,7 @@ async function resolve(
       eb.or(pins.map((p) => eb.and([eb('name', '=', p.name), eb('version', '=', p.version)]))),
     )
     .execute()
-  const prompts = {} as Record<PromptSlot, ResolvedPrompt>
+  const prompts: Partial<Record<PromptSlot, ResolvedPrompt>> = {}
   for (const pin of pins) {
     const pinLabel = `${pin.slot} ${pin.name}@${pin.version}`
     const found = promptRows.find((r) => r.name === pin.name && r.version === pin.version)
@@ -170,8 +176,8 @@ async function resolve(
     version: row.version,
     profile,
     models,
-    prompts,
-    promptSetHash: await promptSetHash(prompts),
+    prompts: prompts as ResolvedPrompts,
+    promptSetHash: await promptSetHash(prompts as ResolvedPrompts),
   }
 }
 

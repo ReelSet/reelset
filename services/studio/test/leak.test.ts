@@ -10,6 +10,7 @@ const MAX_LITERAL = 400
 const SKIP_DIRS = new Set(['node_modules', 'out', 'jobs', '.jobs', 'dist', 'fonts'])
 const CODE_EXT = /\.(ts|tsx|mts|cts)$/
 const TEXT_EXT = /\.(md|txt)$/
+const JSON_EXT = /\.json$/
 const OPENER =
   /^[\s'"`]*(you are\b|you're an?\b|you’re an?\b|your task\b|your job\b|# role\b|## role\b)/i
 
@@ -35,10 +36,35 @@ function scanLines(text: string, file: string, leaks: Leak[]): void {
   })
 }
 
+function jsonStrings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === 'string') out.push(value)
+  else if (Array.isArray(value)) for (const v of value) jsonStrings(v, out)
+  else if (value && typeof value === 'object')
+    for (const v of Object.values(value)) jsonStrings(v, out)
+  return out
+}
+
+function scanJson(path: string, file: string, leaks: Leak[]): void {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return
+  }
+  for (const text of jsonStrings(parsed)) {
+    if (OPENER.test(text.split('\n')[0] ?? ''))
+      leaks.push({ file, line: 1, reason: 'prompt opener' })
+  }
+}
+
 export function scanTree(root: string): Leak[] {
   const leaks: Leak[] = []
   for (const path of walk(root)) {
     const file = relative(root, path)
+    if (JSON_EXT.test(path) && !/package(-lock)?\.json$/.test(path)) {
+      scanJson(path, file, leaks)
+      continue
+    }
     if (isTestFile(path)) continue
     if (CODE_EXT.test(path)) {
       const text = readFileSync(path, 'utf8')
@@ -123,6 +149,19 @@ describe('prompt leak scanner', () => {
     })
     const files = scanTree(dir).map((l) => l.file)
     expect(files.sort()).toEqual(['a.ts', 'b.ts', 'notes.md', 'prompt.txt'])
+  })
+
+  it('flags prompt openers inside JSON fixtures, even under test/', () => {
+    const dir = fixture({
+      'test/fixtures/a.json': JSON.stringify({ system: 'You are a careful editor' }),
+      'test/fixtures/b.json': JSON.stringify({ rows: [{ text: 'Your task: write a hook' }] }),
+      'test/fixtures/ok.json': JSON.stringify({ text: 'A short plain sentence.' }),
+    })
+    const files = scanTree(dir).map((l) => l.file)
+    expect(files.sort()).toEqual([
+      join('test', 'fixtures', 'a.json'),
+      join('test', 'fixtures', 'b.json'),
+    ])
   })
 
   it('ignores test files, node_modules and short literals', () => {

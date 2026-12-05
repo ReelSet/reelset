@@ -61,6 +61,7 @@ export {
   type ReelPipelineId,
 } from './domain/reel-pipeline'
 export {
+  CRAFT_OPTIONAL_PROMPT_SLOTS,
   CRAFT_PROMPT_SLOTS,
   CRAFT_ROLES,
   CRAFT_SLOT_KINDS,
@@ -68,6 +69,7 @@ export {
   CRAFT_VISION_ROLES,
   MAX_CRAFT_ENCODE_BYTES,
   STUDIO_PROMPT_KINDS,
+  STUDIO_PROMPT_NAME_RE,
   craftProfileSchema,
   llmModelInputSchema,
   modelPriceSchema,
@@ -77,10 +79,13 @@ export {
   type CraftRole,
   type LlmModelInput,
   type ModelPrice,
+  type OptionalPromptSlot,
   type PromptPin,
   type PromptSlot,
+  type RequiredPromptSlot,
   type ResolvedModel,
   type ResolvedPrompt,
+  type ResolvedPrompts,
   type RoleConfig,
   type StudioPromptKind,
 } from './domain/craft-profile'

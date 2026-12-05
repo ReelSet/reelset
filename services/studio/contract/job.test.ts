@@ -3,6 +3,7 @@ import {
   assertJobComplete,
   craftProfileSchema,
   modelCardSchema,
+  OPTIONAL_PROMPT_SLOTS,
   PROMPT_SLOTS,
   studioCraftJobSchema,
 } from './job'
@@ -152,6 +153,23 @@ describe('studioCraftJobSchema', () => {
   it('requires every prompt slot', () => {
     const j = job() as Record<string, any>
     delete j.prompts.fixTask
+    expect(studioCraftJobSchema.safeParse(j).success).toBe(false)
+  })
+
+  it('carries optional prompt slots when the profile pins them and not otherwise', () => {
+    const p = profile() as Record<string, any>
+    p.prompts.reelContext = 'craft.reelContext@1'
+    expect(craftProfileSchema.safeParse(p).success).toBe(true)
+    expect([...OPTIONAL_PROMPT_SLOTS].sort()).toEqual([
+      'planFeedbackInvalid',
+      'planFeedbackNotJson',
+      'reelContext',
+    ])
+
+    const j = job() as Record<string, any>
+    j.prompts.reelContext = { name: 'craft.reelContext', version: 1, sha256: sha, content: 'x' }
+    expect(studioCraftJobSchema.safeParse(j).success).toBe(true)
+    j.prompts.notASlot = { name: 'x', version: 1, sha256: sha, content: 'x' }
     expect(studioCraftJobSchema.safeParse(j).success).toBe(false)
   })
 
