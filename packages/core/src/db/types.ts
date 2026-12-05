@@ -67,6 +67,15 @@ export type BoxSample = {
   mem_used_mb: number | null
   swap_used_mb: number | null
 }
+export type CraftProfile = {
+  id: Generated<string>
+  name: string
+  version: number
+  status: Generated<string>
+  config: unknown
+  created_at: Generated<Timestamp>
+  activated_at: Timestamp | null
+}
 export type CreditLedger = {
   id: Generated<string>
   user_id: string
@@ -244,6 +253,18 @@ export type Like = {
   item_id: string
   created_at: Generated<Timestamp>
 }
+export type LlmModel = {
+  id: string
+  provider: string
+  api_model: string
+  base_url: string | null
+  key_env: string
+  price: unknown
+  vision: Generated<boolean>
+  max_output: number
+  enabled: Generated<boolean>
+  updated_at: Generated<Timestamp>
+}
 export type Mention = {
   id: Generated<string>
   item_id: string
@@ -312,6 +333,8 @@ export type Render = {
   credits: unknown | null
   box: string | null
   director: unknown | null
+  pipeline: string | null
+  pipeline_meta: unknown | null
   created_at: Generated<Timestamp>
   started_at: Timestamp | null
   finished_at: Timestamp | null
@@ -340,11 +363,22 @@ export type SpendLedger = {
   meta: unknown | null
   created_at: Generated<Timestamp>
 }
+export type StudioPrompt = {
+  id: Generated<string>
+  name: string
+  version: number
+  kind: string
+  content: string
+  sha256: string
+  note: string | null
+  created_at: Generated<Timestamp>
+}
 export type DB = {
   api_key: ApiKey
   app_setting: AppSetting
   ask_query: AskQuery
   box_sample: BoxSample
+  craft_profile: CraftProfile
   credit_ledger: CreditLedger
   credit_upgrade_request: CreditUpgradeRequest
   director_skill: DirectorSkill
@@ -358,6 +392,7 @@ export type DB = {
   item_event: ItemEvent
   item_view: ItemView
   like: Like
+  llm_model: LlmModel
   mention: Mention
   profile: Profile
   profile_avatar: ProfileAvatar
@@ -366,4 +401,5 @@ export type DB = {
   save: Save
   source_watermark: SourceWatermark
   spend_ledger: SpendLedger
+  studio_prompt: StudioPrompt
 }

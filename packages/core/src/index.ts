@@ -50,6 +50,69 @@ export {
   spokenChars,
 } from './domain/speech'
 export { contentHash, renderKey, sha256Hex, type RenderKeyInput } from './domain/hash'
+export {
+  DEFAULT_REEL_PIPELINE,
+  REEL_PIPELINES,
+  REEL_PIPELINE_IDS,
+  isClassicPipeline,
+  parseReelPipeline,
+  reelPipelineSchema,
+  type ReelPipelineDef,
+  type ReelPipelineId,
+} from './domain/reel-pipeline'
+export {
+  CRAFT_PROMPT_SLOTS,
+  CRAFT_ROLES,
+  CRAFT_SLOT_KINDS,
+  CRAFT_SUPPORTED_KIT_VERSIONS,
+  CRAFT_VISION_ROLES,
+  MAX_CRAFT_ENCODE_BYTES,
+  STUDIO_PROMPT_KINDS,
+  craftProfileSchema,
+  llmModelInputSchema,
+  modelPriceSchema,
+  parsePromptPin,
+  promptSetHash,
+  type CraftProfileConfig,
+  type CraftRole,
+  type LlmModelInput,
+  type ModelPrice,
+  type PromptPin,
+  type PromptSlot,
+  type ResolvedModel,
+  type ResolvedPrompt,
+  type RoleConfig,
+  type StudioPromptKind,
+} from './domain/craft-profile'
+export {
+  getLlmModels,
+  listLlmModels,
+  setLlmModelEnabled,
+  upsertLlmModel,
+  type LlmModelRow,
+} from './repos/llm-model.repo'
+export {
+  STUDIO_PROMPT_MAX_CHARS,
+  addStudioPrompt,
+  getStudioPrompt,
+  listStudioPrompts,
+  type AddStudioPromptInput,
+  type AddStudioPromptResult,
+  type StudioPromptMeta,
+  type StudioPromptRow,
+} from './repos/studio-prompt.repo'
+export {
+  CraftProfileError,
+  activateCraftProfile,
+  createCraftProfileDraft,
+  listCraftProfiles,
+  resolveCraftProfile,
+  type CraftProfileFailure,
+  type CraftProfileMeta,
+  type CraftProfileStatus,
+  type ResolveOptions,
+  type ResolvedCraftProfile,
+} from './repos/craft-profile.repo'
 export { POSTER_CACHE_VERSION, mediaKeyUrl } from './domain/media-url'
 export {
   EMBEDDING_DIMENSIONS,

@@ -40,6 +40,7 @@ import {
   GATE_PERFORMANCE_EXAMPLES_MAX,
 } from '../domain/gate-performance'
 import { instagramPublisherSchema, type InstagramPublisher } from '../domain/instagram-post'
+import { DEFAULT_REEL_PIPELINE, reelPipelineSchema } from '../domain/reel-pipeline'
 import type { Logger } from '../lib/logger'
 
 export type SettingDef<T> = { key: string; schema: z.ZodType<T>; default: T }
@@ -193,6 +194,13 @@ export const SETTINGS = {
   ),
   monthlyFreeCredits: def('monthly_free_credits', z.number().int().min(0), 1000),
   reelCreditCost: def('reel_credit_cost', z.number().int().min(1), 100),
+  reelPipeline: def('reel_pipeline', reelPipelineSchema, DEFAULT_REEL_PIPELINE),
+  craftProfileName: def(
+    'craft_profile_name',
+    z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'Lowercase letters, digits and dashes'),
+    'craft-ds',
+  ),
+  studioDailySpendCapUsd: def('studio_daily_spend_cap_usd', z.number().positive(), 2),
   pipelinePaused: def('pipeline_paused', pipelinePauseSchema.nullable(), null),
 } as const
 

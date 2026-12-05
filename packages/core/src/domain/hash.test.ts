@@ -41,6 +41,42 @@ describe('renderKey', () => {
   })
 })
 
+describe('renderKey pipeline field', () => {
+  // Pinned from the key function before the pipeline field existed: classic keys must never move,
+  // or every reel in the feed would re-render.
+  const TODAYS_CLASSIC_KEY = '38f7cc8ce8517c05a94f36f95799171f8d27eedc9d1dc9cf1047f95fc2ee0e16'
+
+  it('keeps classic keys byte-identical to today', async () => {
+    expect(await renderKey(base)).toBe(TODAYS_CLASSIC_KEY)
+    expect(await renderKey({ ...base, pipeline: 'classic' })).toBe(TODAYS_CLASSIC_KEY)
+    expect(await renderKey({ ...base, pipeline: undefined })).toBe(TODAYS_CLASSIC_KEY)
+  })
+
+  it('appends the pipeline as one extra field for a non-classic version', async () => {
+    const SEP = '\u001f'
+    const fields = [
+      base.itemId,
+      base.contentHash,
+      base.promptVersion,
+      base.templateVersion,
+      base.voice,
+    ]
+    const key = await renderKey({ ...base, pipeline: 'studio-craft' })
+    expect(key).toBe(await sha256Hex([...fields, 'studio-craft'].join(SEP)))
+    expect(key).not.toBe(TODAYS_CLASSIC_KEY)
+  })
+
+  it('gives each version its own key', async () => {
+    const a = await renderKey({ ...base, pipeline: 'studio-craft' })
+    const b = await renderKey({ ...base, pipeline: 'studio-craft-2' })
+    expect(a).not.toBe(b)
+  })
+
+  it('refuses an empty pipeline instead of treating it as classic', async () => {
+    await expect(renderKey({ ...base, pipeline: ' ' })).rejects.toThrow(/pipeline is empty/)
+  })
+})
+
 describe('contentHash', () => {
   it('separates parts so ["ab","c"] and ["a","bc"] differ', async () => {
     expect(await contentHash(['ab', 'c'])).not.toBe(await contentHash(['a', 'bc']))

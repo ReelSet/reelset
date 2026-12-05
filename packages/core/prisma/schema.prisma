@@ -327,6 +327,8 @@ model Render {
   credits         Json?
   box             String?      @db.VarChar(64)
   director        Json?
+  pipeline        String?      @db.VarChar(32)
+  pipelineMeta    Json?        @map("pipeline_meta")
   createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   startedAt       DateTime?    @map("started_at") @db.Timestamptz(6)
   finishedAt      DateTime?    @map("finished_at") @db.Timestamptz(6)
@@ -560,6 +562,51 @@ model DirectorSkill {
 
   @@index([enabled, sort, name], map: "director_skill_enabled_sort_idx")
   @@map("director_skill")
+}
+
+// Model cards the craft engine can use. key_env names the env var holding the key; never the key.
+model LlmModel {
+  id        String   @id @db.VarChar(64)
+  provider  String   @db.VarChar(32)
+  apiModel  String   @map("api_model") @db.VarChar(80)
+  baseUrl   String?  @map("base_url")
+  keyEnv    String   @map("key_env") @db.VarChar(64)
+  price     Json
+  vision    Boolean  @default(false)
+  maxOutput Int      @map("max_output")
+  enabled   Boolean  @default(true)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@map("llm_model")
+}
+
+// Append-only: an edit is a new version. Content never reaches git, logs or spend rows.
+model StudioPrompt {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String   @db.VarChar(80)
+  version   Int
+  kind      String   @db.VarChar(20)
+  content   String
+  sha256    String   @db.Char(64)
+  note      String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([name, version], map: "studio_prompt_name_version_key")
+  @@map("studio_prompt")
+}
+
+// One active version per name (partial unique index in the migration, not expressible here).
+model CraftProfile {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name        String    @db.VarChar(64)
+  version     Int
+  status      String    @default("draft") @db.VarChar(12)
+  config      Json
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  activatedAt DateTime? @map("activated_at") @db.Timestamptz(6)
+
+  @@unique([name, version], map: "craft_profile_name_version_key")
+  @@map("craft_profile")
 }
 
 model ReelRequest {
