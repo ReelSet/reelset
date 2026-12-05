@@ -7,7 +7,7 @@ import {
   rollbackProfile,
   setModelEnabled,
 } from '@/server/admin/craft'
-import { renderQueueFromEnv } from '@/server/admin/render-queue'
+import { renderQueue } from '@/server/admin/render-queue'
 import { runAdminAction } from '@/server/admin/run'
 import { getDb } from '@/server/db'
 
@@ -43,7 +43,7 @@ export async function renderWithVersionAction(formData: FormData): Promise<void>
     if (!parsed.success) return { ok: false, message: 'Invalid item id' }
     return renderWithVersion(
       getDb(),
-      renderQueueFromEnv(),
+      renderQueue(),
       { itemId: parsed.data.id, pipeline: formData.get('pipeline') },
       log,
     )

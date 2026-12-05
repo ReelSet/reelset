@@ -44,6 +44,7 @@ DNS is on Cloudflare (zone `reelset.app`). The two web hosts are Workers Custom 
   - `HYPERDRIVE` (`reelset-db`): the runtime database. `server/db.ts` opens one client per request; never share a pg pool across requests on Workers.
   - `NEXT_INC_CACHE_R2_BUCKET` (R2 `reelset-next-cache`, wrapped in `withRegionalCache` long-lived), `NEXT_TAG_CACHE_D1` (D1 `reelset-next-tags`), `NEXT_CACHE_DO_QUEUE` (Durable Object `DOQueueHandler`, ISR revalidation), `WORKER_SELF_REFERENCE` (service binding to itself).
   - `INGEST` and `RENDER`: service bindings to `reelset-ingest` and `reelset-render`. When present they replace the public `INGEST_INTERNAL_URL` / `IG_ADMIN_URL` calls.
+  - `RENDER_JOBS`: queue producer for `render-jobs` (admin "Render with version" sends `{itemId, pipeline, priority}`).
   - `ASSETS`: `.open-next/assets`.
 - Vars (in `wrangler.jsonc`, not secret): `ADMIN_HOST`, `AUTH_COOKIE_DOMAIN`, `MEDIA_PUBLIC_BASE_URL`, `GEMINI_EMBEDDING_MODEL`, `IG_ADMIN_URL`, `INGEST_INTERNAL_URL`, `LOG_LEVEL`.
 - Secrets (`wrangler secret bulk`, names only): `CLAUDE_API_KEY`, `GEMINI_API_KEY`, `RESEND_API_KEY`, `INGEST_INTERNAL_TOKEN`, `IG_ADMIN_TOKEN`, `ADMIN_EMAILS`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`. There is no `DATABASE_URL` secret: Hyperdrive replaces it.

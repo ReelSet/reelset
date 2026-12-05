@@ -707,7 +707,7 @@ describe('which version renders', () => {
     const { deps, studio, store, container } = setup({ resolved: missingModel() })
     expect(await processRenderJob(deps, first, 1)).toEqual({ action: 'ack' })
     expect(studio!.calls).toEqual([])
-    expect(container.requests).toHaveLength(4)
+    expect(container.requests).toHaveLength(5)
     expect(store.renders.get(await classicKey())?.done?.pipelineMeta).toEqual({
       fellBackFrom: 'studio-craft',
       reason: 'profile_unresolved:model_missing',
@@ -807,7 +807,7 @@ describe('studio-craft with a prompt the box would refuse', () => {
     const { deps, studio, store, container } = setup({ resolved: lacking() })
     expect(await processRenderJob(deps, first, 1)).toEqual({ action: 'ack' })
     expect(studio!.calls).toEqual([])
-    expect(container.requests).toHaveLength(4)
+    expect(container.requests).toHaveLength(5)
     expect(store.renders.get(await classicKey())?.done?.pipelineMeta).toEqual({
       fellBackFrom: 'studio-craft',
       reason: 'prompt_missing:studio.plan.task',

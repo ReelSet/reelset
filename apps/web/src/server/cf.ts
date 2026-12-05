@@ -2,11 +2,16 @@ import { getCloudflareContext } from '@opennextjs/cloudflare/cloudflare-context'
 
 export type ServiceFetcher = { fetch: (input: string, init?: RequestInit) => Promise<Response> }
 
+export type QueueProducer = {
+  send: (message: unknown, options?: { contentType?: 'json' | 'text' }) => Promise<void>
+}
+
 /** The bindings app code reads; the full set lives in wrangler.jsonc. */
 export type WebBindings = {
   HYPERDRIVE?: { connectionString: string }
   INGEST?: ServiceFetcher
   RENDER?: ServiceFetcher
+  RENDER_JOBS?: QueueProducer
 }
 
 export type CfRequestContext = { env: WebBindings; ctx: object }

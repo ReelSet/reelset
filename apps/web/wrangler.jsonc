@@ -22,6 +22,7 @@
       "id": "cf0f4b14f2394a58a23e8241137c45a4",
     },
   ],
+  "queues": { "producers": [{ "binding": "RENDER_JOBS", "queue": "render-jobs" }] },
   "r2_buckets": [{ "binding": "NEXT_INC_CACHE_R2_BUCKET", "bucket_name": "reelset-next-cache" }],
   "d1_databases": [
     {

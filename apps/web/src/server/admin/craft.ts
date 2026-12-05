@@ -243,11 +243,7 @@ export async function renderWithVersion(
     }
   }
   if (!enqueue) {
-    return {
-      ok: false,
-      message:
-        'Render queue is not configured (CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_QUEUES_API_TOKEN, RENDER_JOBS_QUEUE_ID)',
-    }
+    return { ok: false, message: 'Render queue is not configured (RENDER_JOBS binding)' }
   }
   try {
     await enqueue({ itemId: input.itemId, pipeline: id, priority: true })
