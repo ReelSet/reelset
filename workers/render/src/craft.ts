@@ -1,12 +1,13 @@
 import { z } from 'zod'
-import type {
-  CraftProfileConfig,
-  ReelPipelineId,
-  ResolvedCraftProfile,
-  ResolvedModel,
-  ResolvedPrompts,
-  Source,
-  SpendInput,
+import {
+  SOURCES,
+  type CraftProfileConfig,
+  type ReelPipelineId,
+  type ResolvedCraftProfile,
+  type ResolvedModel,
+  type ResolvedPrompts,
+  type Source,
+  type SpendInput,
 } from '@reelset/core'
 import { containerTitle } from './plan'
 import type { ItemFacts } from './facts'
@@ -29,6 +30,36 @@ const TITLE_MAX = 500
 export type StudioJob = z.input<typeof studioCraftJobSchema>
 
 const count = z.number().int().min(0)
+
+export const MAX_JOB_MENTIONS = 10
+export const MAX_REPORT_REFERENCES = 6
+
+const referenceSchema = z.object({
+  title: z.string().max(300),
+  url: z.url(),
+  host: z.string().max(200),
+  kind: z.enum(['news', 'concept']),
+})
+export type StudioReference = z.infer<typeof referenceSchema>
+
+/** A malformed reference is dropped on its own, so one bad link never fails the whole report. */
+const referencesSchema = z
+  .array(z.unknown())
+  .default([])
+  .transform((entries) =>
+    entries.flatMap((entry) => {
+      const parsed = referenceSchema.safeParse(entry)
+      return parsed.success && isHttpUrl(parsed.data.url) ? [parsed.data] : []
+    }),
+  )
+  .transform((list) => list.slice(0, MAX_REPORT_REFERENCES))
+
+const voiceSchema = z.object({
+  engine: z.enum(['qwen', 'edge']),
+  fallbackUsed: z.boolean(),
+  gpuUsd: z.number().min(0),
+  seconds: z.number().min(0),
+})
 
 const reportLlmSchema = z.object({
   role: z.string(),
@@ -69,6 +100,8 @@ export const studioReportSchema = z.object({
     })
     .optional(),
   poster: z.object({ bytes: z.number().int().positive() }).optional(),
+  references: referencesSchema,
+  voice: voiceSchema.optional().catch(undefined),
 })
 export type StudioReport = z.infer<typeof studioReportSchema>
 
@@ -144,13 +177,17 @@ export function evidenceText(facts: ItemFacts): string | undefined {
   return lines.length > 0 ? lines.join('\n') : undefined
 }
 
-function isHttps(value: string): boolean {
+function hasProtocol(value: string, allowed: readonly string[]): boolean {
   try {
-    return new URL(value).protocol === 'https:'
+    return allowed.includes(new URL(value).protocol)
   } catch {
     return false
   }
 }
+
+const isHttps = (value: string) => hasProtocol(value, ['https:'])
+const isHttpUrl = (value: string) => hasProtocol(value, ['https:', 'http:'])
+const httpHref = (value: string) => (isHttpUrl(value) ? new URL(value).href : null)
 
 export function jobImages(item: Pick<ItemForRender, 'images'>): StudioJob['images'] {
   return item.images
@@ -185,6 +222,27 @@ export function jobBroll(picks: readonly BrollPick[]): StudioJob['broll'] {
   return out
 }
 
+/** The item's other links for the box's research step: valid http(s), unique, never the canonical URL. */
+export function jobMentions(
+  item: Pick<ItemForRender, 'canonicalUrl' | 'mentions'>,
+): NonNullable<StudioJob['mentions']> {
+  const canonical = httpHref(item.canonicalUrl)
+  const seen = new Set<string>(canonical ? [canonical] : [])
+  const out: NonNullable<StudioJob['mentions']> = []
+  for (const mention of item.mentions) {
+    const href = mention.url ? httpHref(mention.url) : null
+    if (!href || !SOURCES.includes(mention.source) || seen.has(href)) continue
+    seen.add(href)
+    out.push({
+      source: mention.source,
+      url: href,
+      ...(mention.title ? { title: mention.title.slice(0, TITLE_MAX) } : {}),
+    })
+    if (out.length >= MAX_JOB_MENTIONS) break
+  }
+  return out
+}
+
 export function buildStudioJob(input: {
   jobId: string
   item: ItemForRender & { source: Source }
@@ -202,6 +260,7 @@ export function buildStudioJob(input: {
     ...(evidence ? { evidence } : {}),
     images: jobImages(item),
     broll: jobBroll(input.broll),
+    ...mentionsField(item),
     profile: resolved.profile,
     models: resolved.models,
     prompts: resolved.prompts,
@@ -209,6 +268,11 @@ export function buildStudioJob(input: {
     profileRef: `${resolved.name}@${resolved.version}`,
     scriptPrompts: resolved.scriptPrompts,
   }
+}
+
+function mentionsField(item: Pick<ItemForRender, 'canonicalUrl' | 'mentions'>) {
+  const mentions = jobMentions(item)
+  return mentions.length > 0 ? { mentions } : {}
 }
 
 /**
@@ -249,6 +313,24 @@ export function craftSpendRows(report: StudioReport, renderKey: string): SpendIn
         cacheWriteTokens: row.cacheWriteTokens,
       },
     }))
+}
+
+/** The narration's GPU bill as a `tts` row, or null when the box reports none. */
+export function craftVoiceSpendRow(report: StudioReport, renderKey: string): SpendInput | null {
+  const { voice } = report
+  if (!voice || !(voice.gpuUsd > 0)) return null
+  return {
+    category: 'tts',
+    units: voice.seconds,
+    costUsd: voice.gpuUsd,
+    meta: {
+      renderKey,
+      provider: voice.engine === 'qwen' ? 'qwen-genz' : voice.engine,
+      pipeline: CRAFT_PIPELINE,
+      unit: 'seconds',
+      fallbackUsed: voice.fallbackUsed,
+    },
+  }
 }
 
 /**
@@ -386,6 +468,17 @@ export function craftCredits(report: StudioReport): Record<string, unknown>[] {
       creatorUrl: credit.creatorUrl,
       url: credit.pageUrl,
       craft: true,
+    })
+  }
+  for (const reference of report.references) {
+    if (seen.has(reference.url)) continue
+    seen.add(reference.url)
+    out.push({
+      kind: 'source',
+      title: reference.title,
+      url: reference.url,
+      host: reference.host,
+      sourceKind: reference.kind,
     })
   }
   return out

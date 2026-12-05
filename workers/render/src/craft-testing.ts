@@ -130,6 +130,7 @@ export function makeReport(over: Partial<StudioReport> = {}): StudioReport {
     ],
     video: { bytes: 1000, durationSec: 97.3, width: 1080, height: 1920, crf: 24 },
     poster: { bytes: 50 },
+    references: [],
     ...over,
   }
 }

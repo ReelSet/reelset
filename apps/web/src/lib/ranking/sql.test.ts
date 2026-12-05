@@ -250,6 +250,7 @@ describe('toRankedItem / orderRows', () => {
     expect(toRankedItem(credited)?.credits).toEqual({
       stock: [{ creator: 'Ann', url: 'https://www.pexels.com/video/1/' }],
       demo: null,
+      sources: [],
     })
   })
 

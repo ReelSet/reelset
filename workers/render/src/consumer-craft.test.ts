@@ -272,6 +272,24 @@ describe('studio-craft routing', () => {
     expect(job.jobId).toMatch(/^r[0-9a-f]{40}$/)
   })
 
+  it('sends the item mentions as research links, without the canonical URL or duplicates', async () => {
+    const store = new FakeStore(
+      makeItem({
+        mentions: [
+          { source: 'github', url: 'https://github.com/acme/widget', title: 'Repo' },
+          { source: 'hn', url: 'https://news.ycombinator.com/item?id=1', title: 'Show HN: widget' },
+          { source: 'hn', url: 'https://news.ycombinator.com/item?id=1', title: 'again' },
+          { source: 'reddit', url: null, title: 'no link' },
+        ],
+      }),
+    )
+    const { deps, studio } = setup({ store })
+    await processRenderJob(deps, first, 1)
+    expect(studio!.submitted[0]!.mentions).toEqual([
+      { source: 'hn', url: 'https://news.ycombinator.com/item?id=1', title: 'Show HN: widget' },
+    ])
+  })
+
   it('skips narration: no TTS provider runs and the classic box is never called', async () => {
     let aura = 0
     const { deps, container } = setup()
@@ -423,6 +441,49 @@ describe('studio-craft done', () => {
         calls: 4,
       },
     })
+  })
+
+  it('stores the cited sources next to the stock credits, once per URL', async () => {
+    const reference = {
+      title: 'Widget 2.0 ships',
+      url: 'https://news.example/widget',
+      host: 'news.example',
+      kind: 'news' as const,
+    }
+    const { deps, store, key } = await doneSetup({ references: [reference, { ...reference }] })
+    await processRenderJob(deps, checkIn(10), 1)
+    const credits = store.renders.get(key)!.done!.credits!
+    expect(credits).toHaveLength(3)
+    expect(credits[2]).toEqual({
+      kind: 'source',
+      title: 'Widget 2.0 ships',
+      url: 'https://news.example/widget',
+      host: 'news.example',
+      sourceKind: 'news',
+    })
+  })
+
+  it('books the narration GPU bill as a tts row, outside the llm daily cap', async () => {
+    const voice = { engine: 'qwen' as const, fallbackUsed: false, gpuUsd: 0.012, seconds: 41.5 }
+    const { deps, rec, key } = await doneSetup({ voice })
+    await processRenderJob(deps, checkIn(10), 1)
+    const tts = rec.spends.filter((s) => s.category === 'tts')
+    expect(tts).toEqual([
+      {
+        category: 'tts',
+        units: 41.5,
+        costUsd: 0.012,
+        meta: expect.objectContaining({ renderKey: key, provider: 'qwen-genz' }),
+      },
+    ])
+    expect(rec.spends.filter((s) => s.category === 'llm')).toHaveLength(3)
+  })
+
+  it('books no tts row when the box reports no voice cost', async () => {
+    const voice = { engine: 'edge' as const, fallbackUsed: true, gpuUsd: 0, seconds: 40 }
+    const { deps, rec } = await doneSetup({ voice })
+    await processRenderJob(deps, checkIn(10), 1)
+    expect(rec.spends.some((s) => s.category === 'tts')).toBe(false)
   })
 
   it('streams a 60 MB reel without holding it whole', async () => {

@@ -19,6 +19,7 @@ export function reelFromFeedItem(item: FeedItemDto): ReelPageData {
     posterUrl: item.posterUrl,
     durationMs: item.durationMs,
     facts: [],
+    credits: item.credits,
     mentions: item.mentions.map((m) => ({
       source: m.source,
       url: m.url,

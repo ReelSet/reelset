@@ -1,5 +1,6 @@
 import type { ReelPageData } from '@/lib/seo/types'
 import {
+  CitedSources,
   FactsSection,
   ReelHeader,
   SourcesSection,
@@ -17,6 +18,7 @@ export function ReelArticle({ reel }: { reel: ReelPageData }) {
       <FactsSection reel={reel} />
       <TranscriptSection reel={reel} />
       <SourcesSection reel={reel} />
+      <CitedSources reel={reel} />
       <TopicsNav reel={reel} />
     </article>
   )

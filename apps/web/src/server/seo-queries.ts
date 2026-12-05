@@ -8,6 +8,7 @@ import {
   type Logger,
 } from '@reelset/core'
 import { sql } from 'kysely'
+import { toCreditsDto } from '@/lib/credits'
 import { mediaUrl } from '@/lib/media'
 import { shortIdRange, slugify, topicSlug, type ReelParam } from '@/lib/reel-url'
 import { scriptParts } from '@/lib/seo/script'
@@ -19,7 +20,7 @@ const PARAM_CANDIDATES = 5
 
 // The render the feed serves, or none once retention cleared its keys (left join keeps the item).
 const servedRender = sql`left join lateral (
-  select r.video_key, r.poster_key, r.thumb_key, r.video_duration_ms from render r
+  select r.video_key, r.poster_key, r.thumb_key, r.video_duration_ms, r.credits from render r
   where r.item_id = i.id and r.status = 'done' and r.video_key is not null
   order by ${sql.raw(SERVED_RENDER_ORDER_SQL)} limit 1
 ) served on true`
@@ -38,9 +39,10 @@ type ReelRow = {
   video_key: string | null
   poster_key: string | null
   video_duration_ms: number | null
+  credits: unknown
 }
 
-type SummaryRow = Omit<ReelRow, 'kind' | 'canonical_url' | 'rendered_at' | 'script'> & {
+type SummaryRow = Omit<ReelRow, 'kind' | 'canonical_url' | 'rendered_at' | 'script' | 'credits'> & {
   thumb_key: string | null
   updated_at: Date
   source?: string | null
@@ -88,7 +90,8 @@ export async function loadReelPage(
     : sql`i.id between ${lo}::uuid and ${hi}::uuid`
   const { rows } = await sql<ReelRow>`
     select i.id, i.title, i.tldr, i.topics, i.kind::text as kind, i.canonical_url, i.published_at,
-      i.rendered_at, i.script, i.visibility, served.video_key, served.poster_key, served.video_duration_ms
+      i.rendered_at, i.script, i.visibility, served.video_key, served.poster_key, served.video_duration_ms,
+      served.credits
     from item i ${servedRender}
     where i.status = ${ItemStatus.rendered}::item_status and i.visibility <> 'hidden' and ${match}
     order by i.published_at desc
@@ -135,6 +138,7 @@ export async function loadReelPage(
     posterUrl: mediaUrl(mediaBase, row.poster_key),
     durationMs: row.video_duration_ms,
     facts,
+    credits: toCreditsDto(row.credits),
     mentions: mentions.map((m) => ({
       source: m.source,
       url: m.url,

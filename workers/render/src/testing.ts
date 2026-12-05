@@ -52,6 +52,7 @@ export function makeItem(overrides: Partial<ItemForRender> = {}): ItemForRender 
     images: [],
     facts: {},
     sources: ['github.com/acme/widget'],
+    mentions: [],
     ...overrides,
   }
 }

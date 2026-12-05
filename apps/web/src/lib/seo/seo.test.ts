@@ -31,6 +31,7 @@ const reel: ReelPageData = {
   posterUrl: 'https://media.reelset.app/reels/p.jpg',
   durationMs: 65_400,
   facts: [{ text: 'It took 3 days.', sources: [{ url: 'https://arxiv.org/x', title: 'Paper' }] }],
+  credits: null,
   mentions: [
     {
       source: 'hn',

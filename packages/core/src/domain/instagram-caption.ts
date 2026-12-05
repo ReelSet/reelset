@@ -80,8 +80,17 @@ const captionCreditsSchema = z.array(
   ]),
 )
 
-/** Render credits from the `render.credits` JSON column; anything malformed reads as none. */
+const CAPTION_CREDIT_KINDS: readonly string[] = ['stock', 'demo']
+
+function hasUnknownKind(entry: unknown): boolean {
+  if (typeof entry !== 'object' || entry === null) return false
+  const { kind } = entry as { kind?: unknown }
+  return typeof kind === 'string' && !CAPTION_CREDIT_KINDS.includes(kind)
+}
+
+/** Render credits from the `render.credits` JSON column; entries of other kinds (cited sources) are skipped, anything else malformed reads as none. */
 export function parseCaptionCredits(raw: unknown): CaptionCredit[] {
-  const list = captionCreditsSchema.safeParse(raw)
+  const known = Array.isArray(raw) ? raw.filter((entry) => !hasUnknownKind(entry)) : raw
+  const list = captionCreditsSchema.safeParse(known)
   return list.success ? (list.data as CaptionCredit[]) : []
 }

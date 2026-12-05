@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useEffect } from 'react'
 import { PEXELS_HOME_URL, type CreditsDto, type FeedItemDto } from '@/lib/api-types'
 import { track } from '@/lib/client/track'
+import { citedSourcesBeyond } from '@/lib/credits'
 import { ArrowUpRightIcon, CloseIcon } from '@/components/ui/icons'
 import { SourceDot, sourceMeta } from '@/components/ui/sources'
 import { topicPath, topicSlug } from '@/lib/reel-url'
@@ -20,6 +21,10 @@ function host(url: string): string {
 
 export function SourcesSheet({ item, onClose }: { item: FeedItemDto; onClose: () => void }) {
   const transcript = useReelDetails(item.id)?.transcript
+  const cited = citedSourcesBeyond(
+    item.credits,
+    item.mentions.map((m) => m.url),
+  )
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
@@ -76,6 +81,7 @@ export function SourcesSheet({ item, onClose }: { item: FeedItemDto; onClose: ()
               </a>
             </li>
           ))}
+          {cited.length > 0 && <CitedGroup sources={cited} itemId={item.id} />}
           <li>
             <a
               href={item.canonicalUrl}
@@ -122,6 +128,35 @@ export function SourcesSheet({ item, onClose }: { item: FeedItemDto; onClose: ()
         {item.credits && <MediaCredits credits={item.credits} />}
       </div>
     </div>
+  )
+}
+
+function CitedGroup({ sources, itemId }: { sources: CreditsDto['sources']; itemId: string }) {
+  return (
+    <li className="mt-2">
+      <h3 className="mb-2 text-xs font-medium uppercase tracking-[0.12em] text-faint">
+        Cited in this reel
+      </h3>
+      <ul className="flex flex-col gap-2">
+        {sources.map((s) => (
+          <li key={s.url}>
+            <a
+              href={s.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => track({ name: 'item_open', itemId, meta: { source: 'cited' } })}
+              className="flex items-center gap-3 rounded-md border border-line bg-raised p-3 transition hover:border-line-strong hover:bg-hover active:scale-[0.99]"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="line-clamp-2 block text-sm font-medium">{s.title}</span>
+                <span className="block truncate text-xs text-faint">{s.host}</span>
+              </span>
+              <ArrowUpRightIcon className="h-4 w-4 text-faint" />
+            </a>
+          </li>
+        ))}
+      </ul>
+    </li>
   )
 }
 

@@ -1,3 +1,5 @@
+import type { CreditsDto } from '@/lib/api-types'
+
 export type ReelFactSource = { url: string; title: string }
 export type ReelFact = { text: string; sources: ReelFactSource[] }
 
@@ -28,6 +30,7 @@ export type ReelPageData = {
   durationMs: number | null
   facts: ReelFact[]
   mentions: ReelMention[]
+  credits: CreditsDto | null
 }
 
 export type ReelSummary = {

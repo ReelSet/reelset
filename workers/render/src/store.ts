@@ -41,7 +41,10 @@ export type ItemForRender = {
   demo?: ItemDemo
   facts: ItemFacts
   sources: string[]
+  mentions: ItemMentionLink[]
 }
+
+export type ItemMentionLink = { source: Source; url: string | null; title: string | null }
 
 export type RenderRow = {
   id: string
@@ -196,6 +199,11 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
         images: parseItemImages(item.images),
         demo: parseDemo(item.demo, item.canonical_url),
         sources: endSources({ source, canonicalUrl: item.canonical_url, mentions }),
+        mentions: mentions.map((m) => ({
+          source: m.source as Source,
+          url: m.url,
+          title: m.title,
+        })),
         facts: buildFacts(
           mentions.map((m) => ({
             source: m.source as Source,

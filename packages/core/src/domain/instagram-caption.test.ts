@@ -112,6 +112,26 @@ describe('parseCaptionCredits', () => {
     expect(parseCaptionCredits(null)).toEqual([])
   })
 
+  it('skips cited-source entries instead of dropping every credit', () => {
+    const source = {
+      kind: 'source',
+      title: 'Widget 2.0',
+      url: 'https://news.example/w',
+      host: 'news.example',
+      sourceKind: 'news',
+    }
+    const stock = { kind: 'stock' as const, creator: 'Ana', craft: true }
+    expect(parseCaptionCredits([stock, source, { kind: 'demo', repo: 'a/b' }])).toEqual([
+      stock,
+      { kind: 'demo', repo: 'a/b' },
+    ])
+    expect(parseCaptionCredits([source])).toEqual([])
+    expect(parseCaptionCredits([stock, { kind: 'stock', creator: 5 }, source])).toEqual([])
+    expect(buildCaption({ ...base, credits: parseCaptionCredits([stock, source]) })).toBe(
+      buildCaption({ ...base, credits: [stock] }),
+    )
+  })
+
   it('keeps the craft flag of a stored craft credit', () => {
     expect(
       parseCaptionCredits([

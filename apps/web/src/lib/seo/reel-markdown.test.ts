@@ -27,6 +27,7 @@ const full: ReelPageData = {
       ],
     },
   ],
+  credits: null,
   mentions: [
     {
       source: 'hn',

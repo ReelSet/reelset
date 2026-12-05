@@ -51,6 +51,7 @@ import {
   craftCredits,
   craftEstimateSpendRow,
   craftSpendRows,
+  craftVoiceSpendRow,
   missingPrompt,
   pipelineMeta,
   type CraftAttemptReason,
@@ -1150,7 +1151,8 @@ async function recordCraftSpend(
   key: string,
   log: Logger,
 ): Promise<void> {
-  for (const row of craftSpendRows(report, key)) {
+  const voiceRow = craftVoiceSpendRow(report, key)
+  for (const row of [...craftSpendRows(report, key), ...(voiceRow ? [voiceRow] : [])]) {
     try {
       await deps.spend(row)
     } catch (err) {

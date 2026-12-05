@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { ArrowUpRightIcon } from '@/components/ui/icons'
 import { LocalTime } from '@/components/ui/LocalTime'
 import { SourceDot, sourceMeta } from '@/components/ui/sources'
+import { citedSourcesBeyond } from '@/lib/credits'
 import { topicPath, topicSlug } from '@/lib/reel-url'
 import { hostOf, topicLabel } from '@/lib/seo/site'
 import type { ReelPageData } from '@/lib/seo/types'
@@ -117,6 +118,31 @@ export function SourcesSection({ reel, idPrefix = '' }: Props) {
               )}
             </li>
           ))}
+      </ul>
+    </section>
+  )
+}
+
+export function CitedSources({ reel, idPrefix = '' }: Props) {
+  const sources = citedSourcesBeyond(
+    reel.credits,
+    reel.mentions.map((m) => m.url),
+  ).filter((s) => s.url !== reel.canonicalUrl)
+  if (sources.length === 0) return null
+  return (
+    <section aria-labelledby={`${idPrefix}cited`}>
+      <h2 id={`${idPrefix}cited`} className={heading}>
+        Cited in this reel
+      </h2>
+      <ul className="mt-1.5 flex flex-col gap-1.5">
+        {sources.map((s) => (
+          <li key={s.url} className="flex items-center gap-2">
+            <a href={s.url} target="_blank" rel="noopener" className={`truncate ${link}`}>
+              {s.title}
+            </a>
+            <span className="shrink-0 text-xs text-faint">{s.host}</span>
+          </li>
+        ))}
       </ul>
     </section>
   )

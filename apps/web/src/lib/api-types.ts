@@ -7,6 +7,7 @@ export const PEXELS_HOME_URL = 'https://www.pexels.com'
 export type CreditsDto = {
   stock: { creator: string | null; url: string }[]
   demo: { repo: string; url: string } | null
+  sources: { title: string; url: string; host: string }[]
 }
 
 export type FeedItemDto = {

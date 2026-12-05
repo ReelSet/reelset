@@ -20,6 +20,7 @@ function reel(id: string): ReelPageData {
     durationMs: null,
     facts: [],
     mentions: [],
+    credits: null,
   }
 }
 

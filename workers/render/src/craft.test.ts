@@ -12,9 +12,11 @@ import {
   buildStudioJob,
   craftCredits,
   craftSpendRows,
+  craftVoiceSpendRow,
   evidenceText,
   jobBroll,
   jobImages,
+  jobMentions,
   missingPrompt,
   pipelineMeta,
   studioReportSchema,
@@ -254,6 +256,132 @@ describe('payload parts', () => {
     expect(text).toContain('Paper authors: A, B')
     expect(text).toContain('Abstract: We show X.')
     expect(text).toContain('YouTube video by Chan, 10 views, 12:00')
+  })
+})
+
+describe('report references and voice', () => {
+  const base = { ...makeReport(), jobId: 'rabc', itemId: 'i', pipeline: 'studio-craft' }
+  const ref = (n: number, over: object = {}) => ({
+    title: `Story ${n}`,
+    url: `https://news.example/${n}`,
+    host: 'news.example',
+    kind: 'news',
+    ...over,
+  })
+
+  it('defaults to no references and no voice for a report from an older box', () => {
+    const { references: _r, ...old } = base
+    const parsed = studioReportSchema.parse(old)
+    expect(parsed.references).toEqual([])
+    expect(parsed.voice).toBeUndefined()
+  })
+
+  it('drops a bad reference on its own and keeps at most six', () => {
+    const references = [
+      ref(1),
+      ref(2, { url: 'not a url' }),
+      ref(3, { url: 'javascript:alert(1)' }),
+      ref(4, { kind: 'ad' }),
+      ref(5, { title: 'x'.repeat(301) }),
+      ...Array.from({ length: 8 }, (_, i) => ref(10 + i)),
+    ]
+    const parsed = studioReportSchema.parse({ ...base, references })
+    expect(parsed.references.map((r) => r.url)).toEqual([
+      'https://news.example/1',
+      ...Array.from({ length: 5 }, (_, i) => `https://news.example/${10 + i}`),
+    ])
+  })
+
+  it('ignores a malformed voice instead of failing the report', () => {
+    const voice = { engine: 'qwen', fallbackUsed: false, gpuUsd: -1, seconds: 3 }
+    const parsed = studioReportSchema.parse({ ...base, voice })
+    expect(parsed.voice).toBeUndefined()
+  })
+
+  it('writes one source credit per distinct reference URL after the stock credits', () => {
+    const report = makeReport({
+      references: [ref(1), ref(1), { ...ref(2), kind: 'concept' }] as never,
+    })
+    const credits = craftCredits(report)
+    expect(credits.map((c) => c.kind)).toEqual(['stock', 'stock', 'source', 'source'])
+    expect(credits[3]).toEqual({
+      kind: 'source',
+      title: 'Story 2',
+      url: 'https://news.example/2',
+      host: 'news.example',
+      sourceKind: 'concept',
+    })
+  })
+
+  it('makes a tts row only when the voice cost something', () => {
+    const qwen = { engine: 'qwen' as const, fallbackUsed: false, gpuUsd: 0.02, seconds: 30 }
+    expect(craftVoiceSpendRow(makeReport({ voice: qwen }), 'k')).toEqual({
+      category: 'tts',
+      units: 30,
+      costUsd: 0.02,
+      meta: {
+        renderKey: 'k',
+        provider: 'qwen-genz',
+        pipeline: 'studio-craft',
+        unit: 'seconds',
+        fallbackUsed: false,
+      },
+    })
+    expect(craftVoiceSpendRow(makeReport({ voice: { ...qwen, gpuUsd: 0 } }), 'k')).toBeNull()
+    expect(craftVoiceSpendRow(makeReport(), 'k')).toBeNull()
+  })
+})
+
+describe('jobMentions', () => {
+  const mention = (url: string | null, over: object = {}) => ({
+    source: 'hn' as const,
+    url,
+    title: 'T',
+    ...over,
+  })
+  const canonicalUrl = 'https://github.com/acme/widget'
+
+  it('keeps valid http(s) links once, never the canonical URL, with the title when there is one', () => {
+    const out = jobMentions({
+      canonicalUrl,
+      mentions: [
+        mention(canonicalUrl),
+        mention(null),
+        mention('not a url'),
+        mention('ftp://x.example/a'),
+        mention('https://news.ycombinator.com/item?id=1', { title: null }),
+        mention('https://news.ycombinator.com/item?id=1'),
+        mention('https://reddit.com/r/x/1', { source: 'reddit', title: 'y'.repeat(600) }),
+      ],
+    })
+    expect(out).toEqual([
+      { source: 'hn', url: 'https://news.ycombinator.com/item?id=1' },
+      { source: 'reddit', url: 'https://reddit.com/r/x/1', title: 'y'.repeat(500) },
+    ])
+  })
+
+  it('sends at most ten and drops a source the box does not know', () => {
+    const mentions = [
+      mention('https://a.example/x', { source: 'mastodon' }),
+      ...Array.from({ length: 15 }, (_, i) => mention(`https://a.example/${i}`)),
+    ]
+    const out = jobMentions({ canonicalUrl, mentions: mentions as never })
+    expect(out).toHaveLength(10)
+    expect(out[0]!.url).toBe('https://a.example/0')
+  })
+
+  it('parses with the strict box job schema', async () => {
+    const world = await fixtureWorld()
+    const job = buildStudioJob({
+      jobId: 'rabc',
+      item: {
+        ...makeItem({ mentions: [mention('https://news.ycombinator.com/item?id=1')] }),
+        source: 'github',
+      },
+      resolved: await resolveFromWorld(world),
+      broll: [],
+    })
+    expect(studioCraftJobSchema.parse(job).mentions).toHaveLength(1)
   })
 })
 

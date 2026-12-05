@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import type { FeedItemDto } from '@/lib/api-types'
+import { citedSourcesBeyond } from '@/lib/credits'
 import { track } from '@/lib/client/track'
 import { formatCount, visibleCount, type CountRules } from '@/lib/counts'
 import {
@@ -59,6 +60,8 @@ export function ReelCard(props: Props) {
   const { onVisible, onSound, onToggleLike, onToggleSave, onOpenSources } = props
   const { onOpenDetails, onOpenMenu, onFollow, followed, mobile } = props
   const follow = followableTopic(item.topics)
+  const mentionUrls = item.mentions.map((m) => m.url)
+  const sourceCount = mentionUrls.length + citedSourcesBeyond(item.credits, mentionUrls).length
   const formatted = (n: number, rule: CountRules['views']) => {
     const shown = visibleCount(n, rule)
     return shown === null ? null : formatCount(shown)
@@ -505,7 +508,7 @@ export function ReelCard(props: Props) {
           />
         </RailButton>
         <RailButton
-          label={`Sources, ${item.mentions.length}`}
+          label={`Sources, ${sourceCount}`}
           text="Sources"
           onClick={() => onOpenSources(item)}
         >
