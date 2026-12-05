@@ -18,6 +18,7 @@ const ranked: RankedItem = {
   publishedAt: '2026-11-01T00:00:00.000Z',
   videoKey: 'v/1.mp4',
   posterKey: null,
+  thumbKey: null,
   durationMs: 30000,
   likeCount: 2,
   liked: false,

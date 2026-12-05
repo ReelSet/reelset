@@ -127,6 +127,7 @@ export function hydrateQuery(
           .select([
             'render.video_key',
             'render.poster_key',
+            'render.thumb_key',
             'render.video_duration_ms',
             'render.credits',
           ])
@@ -155,6 +156,7 @@ export function hydrateQuery(
       'item.published_at',
       'r.video_key',
       'r.poster_key',
+      'r.thumb_key',
       'r.video_duration_ms',
       'r.credits',
       jsonArrayFrom(

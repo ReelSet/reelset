@@ -145,7 +145,7 @@ export function ReelCard(props: Props) {
         track({ name: 'reel_complete', itemId: item.id, meta: { watchRatio: maxRatio.current } })
       }
     }
-  }, [active, item.id, onSound])
+  }, [active, inWindow, item.id, onSound])
 
   useEffect(() => {
     const video = videoRef.current
@@ -266,6 +266,7 @@ export function ReelCard(props: Props) {
     }
   }
 
+  const still = item.thumbUrl ?? item.posterUrl
   const sources = [...new Set(item.mentions.map((m) => m.source))]
   const hasMore = Boolean(item.tldr) || item.title.length > 80
   const isFollowing = follow ? followed.includes(follow.slug) : false
@@ -276,12 +277,15 @@ export function ReelCard(props: Props) {
       data-index={index}
       className="relative h-full w-full snap-start snap-always overflow-hidden bg-black [container-type:size]"
     >
-      {item.posterUrl && (
+      {still && (index === 0 || inWindow) && (
         // eslint-disable-next-line @next/next/no-img-element
         <img
-          src={item.posterUrl}
+          src={still}
           alt=""
           draggable={false}
+          decoding="async"
+          loading={index === 0 ? 'eager' : 'lazy'}
+          fetchPriority={index === 0 ? 'high' : 'auto'}
           className="absolute inset-0 h-full w-full object-cover cropped:object-contain"
         />
       )}
@@ -289,7 +293,7 @@ export function ReelCard(props: Props) {
         <video
           ref={videoRef}
           src={item.videoUrl}
-          poster={item.posterUrl ?? undefined}
+          poster={still ?? undefined}
           preload={preload}
           playsInline
           muted

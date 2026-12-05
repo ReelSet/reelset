@@ -6,6 +6,7 @@ import {
   isEdgeCacheableRequest,
   isEdgeCacheableResponse,
   parseByteRange,
+  shapeForWorkersCache,
   withRange,
 } from './edge-cache'
 
@@ -136,5 +137,52 @@ describe('forEdgeStore / fromEdgeStore', () => {
   it('leaves responses without a stored value alone', () => {
     const served = fromEdgeStore(new Response('x', { headers: { 'cache-control': 'max-age=60' } }))
     expect(served.headers.get('cache-control')).toBe('max-age=60')
+  })
+})
+
+describe('shapeForWorkersCache', () => {
+  const page = (headers: Record<string, string> = {}, status = 200) =>
+    new Response('<html></html>', {
+      status,
+      headers: {
+        'content-type': 'text/html',
+        'cache-control': 's-maxage=300, stale-while-revalidate=2592000',
+        vary: 'RSC, Next-Router-State-Tree',
+        ...headers,
+      },
+    })
+  const cdn = (res: Response) => res.headers.get('cloudflare-cdn-cache-control')
+
+  it('lets a shared-cacheable public page through, varied by host and accept', () => {
+    const out = shapeForWorkersCache(get('/'), page(), ADMIN)
+    expect(cdn(out)).toBeNull()
+    expect(out.headers.get('vary')).toBe('RSC, Next-Router-State-Tree, Host, Accept')
+    expect(out.headers.get('cache-control')).toBe('s-maxage=300, stale-while-revalidate=2592000')
+  })
+
+  it('does not repeat vary names already present', () => {
+    const out = shapeForWorkersCache(get('/r/x'), page({ vary: 'rsc,Accept' }), ADMIN)
+    expect(out.headers.get('vary')).toBe('rsc,Accept, Host')
+  })
+
+  it('keeps every admin-host response out of the cache', () => {
+    const out = shapeForWorkersCache(get('/', {}, ADMIN), page(), ADMIN)
+    expect(cdn(out)).toBe('no-store')
+  })
+
+  it('keeps private, cookie-setting, uncached and non-200 responses out', () => {
+    const cases = [
+      page({ 'cache-control': 'private, no-cache, no-store, max-age=0, must-revalidate' }),
+      page({ 'set-cookie': 'sb-x=1; Path=/' }),
+      page({ 'cache-control': 'public, max-age=60' }),
+      new Response('x'),
+      page({}, 404),
+    ]
+    for (const res of cases) expect(cdn(shapeForWorkersCache(get('/'), res, ADMIN))).toBe('no-store')
+  })
+
+  it('keeps non-GET requests out', () => {
+    const post = new Request('https://reelset.app/', { method: 'POST' })
+    expect(cdn(shapeForWorkersCache(post, page(), ADMIN))).toBe('no-store')
   })
 })

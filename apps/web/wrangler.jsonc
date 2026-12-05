@@ -36,6 +36,8 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DOQueueHandler"] }],
   "limits": { "cpu_ms": 10000 },
+  // Answers cached pages before the Worker boots; edge-cache.ts decides what may be stored.
+  "cache": { "enabled": true },
   "observability": { "enabled": true, "head_sampling_rate": 1 },
   "upload_source_maps": true,
   "vars": {

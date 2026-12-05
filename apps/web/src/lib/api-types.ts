@@ -21,6 +21,7 @@ export type FeedItemDto = {
   publishedAt: string
   videoUrl: string
   posterUrl: string | null
+  thumbUrl: string | null
   durationMs: number | null
   likeCount: number
   viewCount: number

@@ -18,6 +18,7 @@ export function toFeedDto(item: RankedItem, base: string): FeedItemDto {
     publishedAt: item.publishedAt,
     videoUrl: mediaUrl(base, item.videoKey) ?? '',
     posterUrl: mediaUrl(base, item.posterKey),
+    thumbUrl: mediaUrl(base, item.thumbKey),
     durationMs: item.durationMs,
     likeCount: item.likeCount,
     viewCount: 0,

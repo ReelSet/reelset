@@ -9,6 +9,7 @@ import { DEFAULT_COUNT_RULES } from '@/lib/counts'
 import { useReelViews } from './useReelViews'
 import { usePrefetchReelDetails } from './useReelDetails'
 import { useHumanInput } from './useHumanInput'
+import { usePageLoaded } from './usePageLoaded'
 import {
   FEEDBACK_KEY,
   emptyFeedback,
@@ -91,6 +92,7 @@ export function FeedClient({ initial, about, aboutItemId }: FeedClientProps = {}
   )
   const [countRules, setCountRules] = useState(initial?.countRules ?? DEFAULT_COUNT_RULES)
   const [active, setActive] = useState(0)
+  const pageLoaded = usePageLoaded()
   const [soundOn, setSoundOn] = useState(false)
   const [sourcesFor, setSourcesFor] = useState<FeedItemDto | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -699,7 +701,7 @@ export function FeedClient({ initial, about, aboutItemId }: FeedClientProps = {}
           countRules={countRules}
           index={index}
           active={index === active}
-          inWindow={Math.abs(index - active) <= 2}
+          inWindow={pageLoaded && Math.abs(index - active) <= 2}
           preload={index === active || index === active + 1 ? 'auto' : 'metadata'}
           soundOn={soundOn}
           controls={controls}

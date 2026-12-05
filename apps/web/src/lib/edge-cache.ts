@@ -87,3 +87,40 @@ export async function withRange(full: Response, range: string | null): Promise<R
   headers.set('content-length', String(r.end - r.start + 1))
   return new Response(body.slice(r.start, r.end + 1), { status: 206, headers })
 }
+
+const CDN_CACHE_CONTROL = 'cloudflare-cdn-cache-control'
+const SHARED_VARY = ['Host', 'Accept']
+
+function addVary(current: string | null, names: string[]): string {
+  const have = new Set((current ?? '').split(',').map((v) => v.trim().toLowerCase()))
+  const missing = names.filter((n) => !have.has(n.toLowerCase()))
+  return [current, ...missing].filter(Boolean).join(', ')
+}
+
+/**
+ * Workers Cache answers before the Worker runs and keys on path and query only: not host, not
+ * cookies. So only public-host responses Next already marks shared (`s-maxage`) may be stored,
+ * and Host and Accept join Vary so admin.reelset.app and markdown agents never get public HTML.
+ */
+export function shapeForWorkersCache(
+  req: Request,
+  res: Response,
+  adminHost: string | undefined,
+): Response {
+  if (res.status < 200) return res
+  const out = new Response(res.body, res)
+  const cc = (res.headers.get('cache-control') ?? '').toLowerCase()
+  const shared =
+    (req.method === 'GET' || req.method === 'HEAD') &&
+    new URL(req.url).hostname !== adminHost &&
+    res.status === 200 &&
+    !res.headers.has('set-cookie') &&
+    /\bs-maxage=\d+/.test(cc) &&
+    !/\b(?:private|no-store|no-cache)\b/.test(cc)
+  if (!shared) {
+    out.headers.set(CDN_CACHE_CONTROL, 'no-store')
+    return out
+  }
+  out.headers.set('vary', addVary(res.headers.get('vary'), SHARED_VARY))
+  return out
+}

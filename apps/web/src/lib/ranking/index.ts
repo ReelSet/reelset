@@ -22,6 +22,7 @@ export type RankedItem = {
   publishedAt: string
   videoKey: string
   posterKey: string | null
+  thumbKey: string | null
   durationMs: number | null
   likeCount: number
   liked: boolean
@@ -57,6 +58,7 @@ export function toRankedItem(row: FeedRow): RankedItem | null {
     publishedAt: new Date(row.published_at).toISOString(),
     videoKey: row.video_key,
     posterKey: row.poster_key,
+    thumbKey: row.thumb_key,
     durationMs: row.video_duration_ms,
     likeCount: Number(row.like_count ?? 0),
     liked: Boolean(row.liked),

@@ -6,6 +6,7 @@ import {
   fromEdgeStore,
   isEdgeCacheableRequest,
   isEdgeCacheableResponse,
+  shapeForWorkersCache,
   withRange,
 } from './src/lib/edge-cache'
 
@@ -27,15 +28,20 @@ function tagged(res: Response, value: 'HIT' | 'MISS'): Response {
 
 export default {
   async fetch(req: Request, env: Env, ctx: Ctx): Promise<Response> {
-    if (!isEdgeCacheableRequest(req, env.ADMIN_HOST)) return next.fetch(req, env, ctx)
-    const key = edgeCacheKey(req)
-    const range = req.headers.get('range')
-    const hit = await edge.match(key).catch(() => undefined)
-    if (hit) return withRange(tagged(fromEdgeStore(hit), 'HIT'), range)
-    const res = await next.fetch(req, env, ctx)
-    if (isEdgeCacheableResponse(res)) {
-      ctx.waitUntil(edge.put(key, forEdgeStore(res.clone())).catch(() => undefined))
-    }
-    return withRange(tagged(res, 'MISS'), range)
+    const res = await serve(req, env, ctx)
+    return shapeForWorkersCache(req, res, env.ADMIN_HOST ?? 'admin.reelset.app')
   },
+}
+
+async function serve(req: Request, env: Env, ctx: Ctx): Promise<Response> {
+  if (!isEdgeCacheableRequest(req, env.ADMIN_HOST)) return next.fetch(req, env, ctx)
+  const key = edgeCacheKey(req)
+  const range = req.headers.get('range')
+  const hit = await edge.match(key).catch(() => undefined)
+  if (hit) return withRange(tagged(fromEdgeStore(hit), 'HIT'), range)
+  const res = await next.fetch(req, env, ctx)
+  if (isEdgeCacheableResponse(res)) {
+    ctx.waitUntil(edge.put(key, forEdgeStore(res.clone())).catch(() => undefined))
+  }
+  return withRange(tagged(res, 'MISS'), range)
 }
