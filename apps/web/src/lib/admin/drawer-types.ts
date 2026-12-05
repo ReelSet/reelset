@@ -22,7 +22,12 @@ export type RenderPipelineView = {
   promptSet: string | null
   kitVersion: number | null
   totalUsd: number | null
+  /** Only on rows from before craft stopped falling back to classic. */
   fellBack: { reason: string; reasons: string[] } | null
+  /** Craft attempts that did not ship, oldest first. */
+  attempts: { n: number; reason: string; reasons: string[] }[]
+  /** Why and until when a queued craft render waits (the daily cap, a busy or unreachable box). */
+  waiting: { reason: string; until: string } | null
   fallbacks: { sceneId: string; reason: string }[]
   gateReasons: string[]
   warnings: string[]

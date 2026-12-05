@@ -26,6 +26,7 @@ import {
   SPEND_CATEGORIES_FOR_CAP,
   RENDER_QUEUED_LIVE_MS,
   RENDER_RENDERING_LIVE_MS,
+  RENDER_WAITING_GRACE_MS,
   STUCK_AFTER_MS,
 } from '../config'
 import { transitionClearingPriority } from '../generate/priority'
@@ -143,6 +144,10 @@ async function reconcileStuck(db: Database, now: Date, log: Logger) {
                 rb.and([
                   rb('render.status', '=', 'rendering'),
                   rb('render.started_at', '>', new Date(now.getTime() - RENDER_RENDERING_LIVE_MS)),
+                ]),
+                rb.and([
+                  rb('render.status', '=', 'queued'),
+                  sql<boolean>`(render.pipeline_meta -> 'waiting' ->> 'until')::timestamptz > ${new Date(now.getTime() - RENDER_WAITING_GRACE_MS)}`,
                 ]),
               ]),
             ),

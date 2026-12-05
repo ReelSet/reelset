@@ -382,7 +382,7 @@ describe('renderWithVersion', () => {
         )
       ).ok,
     ).toBe(false)
-    for (const status of ['found', 'summarized', 'failed']) {
+    for (const status of ['found', 'summarized']) {
       const { db } = scriptedDb(itemRow(status))
       const res = await craft.renderWithVersion(
         db,
@@ -426,6 +426,125 @@ describe('renderWithVersion', () => {
     expect(enqueue).toHaveBeenCalledWith({ itemId: ITEM, pipeline: 'classic', priority: true })
   })
 
+  describe('on an item whose craft attempts already failed', () => {
+    const failedItem = (hasRender = true) =>
+      scriptedDb((q) => {
+        if (q.sql.includes('from "item"')) return [{ id: ITEM, status: 'failed' }]
+        if (q.sql.includes('from "render"')) return hasRender ? [{ id: 'r1' }] : []
+        if (q.sql.startsWith('update "item"')) return { affected: 1 }
+        return []
+      })
+
+    it('moves the item back to embedded and queues a craft render, not a classic one', async () => {
+      const enqueue = vi.fn().mockResolvedValue(undefined)
+      const { db, queries } = failedItem()
+      const res = await craft.renderWithVersion(
+        db,
+        enqueue,
+        { itemId: ITEM, pipeline: 'studio-craft' },
+        log,
+      )
+      expect(res.ok).toBe(true)
+      expect(enqueue).toHaveBeenCalledTimes(1)
+      expect(enqueue).toHaveBeenCalledWith({
+        itemId: ITEM,
+        pipeline: 'studio-craft',
+        priority: true,
+      })
+      const statusUpdate = queries.find(
+        (q) => q.sql.startsWith('update "item"') && q.sql.includes('"status"'),
+      )!
+      expect(statusUpdate.parameters).toEqual(expect.arrayContaining(['embedded', 'failed']))
+      const claim = queries.filter((q) => q.sql.startsWith('update "item"')).at(-1)!
+      expect(claim.sql).toContain('"queued_at"')
+      expect(claim.sql).toContain('"attempts"')
+      expect(queries.some((q) => q.sql.includes('into "item_event"'))).toBe(true)
+    })
+
+    it('queues the same message whatever the version, classic included', async () => {
+      const enqueue = vi.fn().mockResolvedValue(undefined)
+      const { db } = failedItem()
+      const res = await craft.renderWithVersion(
+        db,
+        enqueue,
+        { itemId: ITEM, pipeline: 'classic' },
+        log,
+      )
+      expect(res.ok).toBe(true)
+      expect(enqueue).toHaveBeenCalledWith({ itemId: ITEM, pipeline: 'classic', priority: true })
+    })
+
+    it('refuses a failed item that never reached rendering', async () => {
+      const enqueue = vi.fn()
+      const { db, queries } = failedItem(false)
+      const res = await craft.renderWithVersion(
+        db,
+        enqueue,
+        { itemId: ITEM, pipeline: 'studio-craft' },
+        log,
+      )
+      expect(res.ok).toBe(false)
+      expect(enqueue).not.toHaveBeenCalled()
+      expect(queries.some((q) => q.sql.startsWith('update "item"'))).toBe(false)
+    })
+
+    it('does not touch the item when the profile does not resolve or there is no queue', async () => {
+      core.resolveCraftProfile.mockRejectedValue(new CraftProfileError('model_missing', 'x'))
+      const first = failedItem()
+      const bad = await craft.renderWithVersion(
+        first.db,
+        vi.fn(),
+        { itemId: ITEM, pipeline: 'studio-craft' },
+        log,
+      )
+      expect(bad.ok).toBe(false)
+      expect(first.queries.some((q) => q.sql.startsWith('update "item"'))).toBe(false)
+      const second = failedItem()
+      const none = await craft.renderWithVersion(
+        second.db,
+        null,
+        { itemId: ITEM, pipeline: 'classic' },
+        log,
+      )
+      expect(none.ok).toBe(false)
+      expect(second.queries.some((q) => q.sql.startsWith('update "item"'))).toBe(false)
+    })
+
+    it('hands the item back to the reconciler when the queue is down', async () => {
+      const { db, queries } = failedItem()
+      const res = await craft.renderWithVersion(
+        db,
+        vi.fn().mockRejectedValue(new Error('queue api answered 500')),
+        { itemId: ITEM, pipeline: 'studio-craft' },
+        log,
+      )
+      expect(res.ok).toBe(false)
+      expect(res.message).toContain('reconciler')
+      const release = queries.filter((q) => q.sql.startsWith('update "item"')).at(-1)!
+      expect(release.sql).toContain('"queued_at"')
+      expect(release.parameters).toContain(null)
+    })
+
+    it('says so when the item stopped being failed in the meantime', async () => {
+      const enqueue = vi.fn()
+      const { db } = scriptedDb((q) => {
+        if (q.sql.includes('from "item"')) return [{ id: ITEM, status: 'failed' }]
+        if (q.sql.includes('from "render"')) return [{ id: 'r1' }]
+        if (q.sql.startsWith('update "item"')) return { affected: 0 }
+        return []
+      })
+      const res = await craft.renderWithVersion(
+        db,
+        enqueue,
+        { itemId: ITEM, pipeline: 'studio-craft' },
+        log,
+      )
+      expect(res.ok).toBe(false)
+      expect(res.message).toContain('no longer')
+      expect(enqueue).not.toHaveBeenCalled()
+    })
+  })
+
   it('reports an unconfigured or failing queue', async () => {
     const { db } = scriptedDb(itemRow('embedded'))
     const none = await craft.renderWithVersion(db, null, { itemId: ITEM, pipeline: 'classic' }, log)
@@ -451,11 +570,37 @@ describe('toRenderPipelineView', () => {
       kitVersion: null,
       totalUsd: null,
       fellBack: null,
+      attempts: [],
+      waiting: null,
       fallbacks: [],
       gateReasons: [],
       warnings: [],
       pexelsCredits: [],
     })
+  })
+
+  it('shows every craft attempt with its reason, and what the render waits for', () => {
+    const view = craft.toRenderPipelineView('studio-craft', {
+      pipeline: 'studio-craft',
+      attempts: [
+        { n: 1, reason: 'gated', reasons: ['s1:honesty:POC', 'x'.repeat(500)], at: 'now' },
+        { n: 2, reason: 'timeout', reasons: [], at: 'later', prompt: SENTINEL },
+        { nope: true },
+      ],
+      earlier: [{ n: 1, reason: 'failed', reasons: [], at: 'before' }],
+      waiting: { reason: 'waiting_for_cap', until: '2026-12-06T00:05:00.000Z', text: SENTINEL },
+    })
+    expect(view.attempts).toEqual([
+      { n: 1, reason: 'gated', reasons: ['s1:honesty:POC', 'x'.repeat(300)] },
+      { n: 2, reason: 'timeout', reasons: [] },
+    ])
+    expect(view.waiting).toEqual({ reason: 'waiting_for_cap', until: '2026-12-06T00:05:00.000Z' })
+    expect(JSON.stringify(view)).not.toContain(SENTINEL)
+  })
+
+  it('ignores a waiting note that is not a reason and a time', () => {
+    expect(craft.toRenderPipelineView('studio-craft', { waiting: 'soon' }).waiting).toBeNull()
+    expect(craft.toRenderPipelineView('studio-craft', { attempts: 'many' }).attempts).toEqual([])
   })
 
   it('projects only whitelisted fields from a craft report', () => {
@@ -533,6 +678,27 @@ describe('toRenderPipelineView', () => {
     expect(view.profile).toBeNull()
     expect(view.fallbacks).toEqual([])
     expect(craft.toRenderPipelineView('future', {}).pipeline).toBe('future')
+  })
+})
+
+describe('setModelEnabled', () => {
+  it('warns that craft reels wait, not that they go classic, when an active profile loses a model', async () => {
+    const { db } = scriptedDb((q) =>
+      q.sql.includes('from "craft_profile"')
+        ? [
+            {
+              name: 'craft-ds',
+              version: 1,
+              config: { roles: { writer: { model: 'deepseek-flash' } } },
+            },
+          ]
+        : [],
+    )
+    const res = await craft.setModelEnabled(db, { id: 'deepseek-flash', enabled: false }, log)
+    expect(res.ok).toBe(true)
+    expect(res.message).toContain('craft-ds@1')
+    expect(res.message).toContain('wait')
+    expect(res.message).not.toContain('fall back')
   })
 })
 

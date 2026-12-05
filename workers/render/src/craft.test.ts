@@ -8,6 +8,7 @@ import {
 import { parseJobPayload } from '../../../services/studio/api/payload'
 import { PROMPT_CATALOG } from '../../../services/studio/pipeline/prompts'
 import {
+  attemptsOf,
   buildStudioJob,
   craftCredits,
   craftSpendRows,
@@ -304,10 +305,51 @@ describe('report to rows', () => {
     expect(Object.keys(meta)).not.toContain('prompts_text')
   })
 
-  it('has no report to describe for a fallback taken before anything ran', () => {
-    expect(pipelineMeta(undefined, { fallback: { reason: 'busy_timeout' } })).toEqual({
+  it('has no report to describe for an attempt that failed before anything ran', () => {
+    expect(pipelineMeta(undefined, { fallback: { reason: 'timeout' } })).toEqual({
       pipeline: 'studio-craft',
-      fallback: { reason: 'busy_timeout' },
+      fallback: { reason: 'timeout' },
     })
+  })
+
+  it('keeps every attempt with its reason, reasons and time, clipped like any other text', () => {
+    const attempts = [
+      {
+        n: 1,
+        reason: 'gated' as const,
+        reasons: ['claims-match-facts'],
+        at: '2026-12-05T10:00:00.000Z',
+      },
+      {
+        n: 2,
+        reason: 'timeout' as const,
+        reasons: ['x'.repeat(400)],
+        at: '2026-12-05T10:50:00.000Z',
+      },
+    ]
+    const meta = pipelineMeta(undefined, { attempts })
+    const kept = meta.attempts as { n: number; reason: string; reasons: string[]; at: string }[]
+    expect(kept.map((a) => [a.n, a.reason, a.at])).toEqual([
+      [1, 'gated', '2026-12-05T10:00:00.000Z'],
+      [2, 'timeout', '2026-12-05T10:50:00.000Z'],
+    ])
+    expect(kept[1]!.reasons[0]!.length).toBeLessThanOrEqual(300)
+  })
+
+  it('reads attempts back from a stored meta and drops malformed entries', () => {
+    const stored = {
+      attempts: [
+        { n: 1, reason: 'gated', reasons: ['a'], at: '2026-12-05T10:00:00.000Z' },
+        { n: 'x', reason: 'gated' },
+        { n: 2, reason: 'spend_cap', reasons: [], at: 'z' },
+        null,
+      ],
+    }
+    expect(attemptsOf(stored)).toEqual([
+      { n: 1, reason: 'gated', reasons: ['a'], at: '2026-12-05T10:00:00.000Z' },
+    ])
+    expect(attemptsOf(null)).toEqual([])
+    expect(attemptsOf({ attempts: 'no' })).toEqual([])
+    expect(attemptsOf({ earlier: stored.attempts }, 'earlier')).toHaveLength(1)
   })
 })

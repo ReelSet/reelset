@@ -84,7 +84,10 @@ export class FakeStore implements RenderStore {
   nowForStart = () => new Date()
   latest: LatestRender | null = null
   studioSpent = 0
-  fallbacks: { key: string; error: string; meta: Record<string, unknown> }[] = []
+  exhausted: { key: string; error: string; meta: Record<string, unknown> }[] = []
+  retries: { key: string; meta: Record<string, unknown> }[] = []
+  restarts: { key: string; meta: Record<string, unknown> }[] = []
+  waits: { key: string; reason: string; until: Date }[] = []
   async latestDoneRender() {
     this.calls.push('latest_render')
     return this.latest
@@ -93,11 +96,39 @@ export class FakeStore implements RenderStore {
     this.calls.push('studio_spent')
     return this.studioSpent
   }
-  async markFallback(key: string, error: string, meta: Record<string, unknown>) {
-    this.calls.push(`fallback:${error}`)
-    this.fallbacks.push({ key, error, meta })
+  async markExhausted(key: string, error: string, meta: Record<string, unknown>) {
+    this.calls.push(`exhausted:${error}`)
+    this.exhausted.push({ key, error, meta })
     const row = this.renders.get(key)
-    if (row) Object.assign(row, { status: 'failed', error })
+    if (row) Object.assign(row, { status: 'failed', error, pipelineMeta: meta })
+  }
+  async markAttemptRetry(key: string, meta: Record<string, unknown>) {
+    this.calls.push('attempt_retry')
+    this.retries.push({ key, meta })
+    const row = this.renders.get(key)
+    if (row) Object.assign(row, { status: 'queued', error: null, pipelineMeta: meta })
+  }
+  async restartRender(key: string, meta: Record<string, unknown>) {
+    this.calls.push('restart')
+    this.restarts.push({ key, meta })
+    const row = this.renders.get(key)
+    if (row)
+      Object.assign(row, { status: 'queued', error: null, startedAt: null, pipelineMeta: meta })
+  }
+  async markWaiting(key: string, waiting: { reason: string; until: Date }) {
+    this.calls.push(`waiting:${waiting.reason}`)
+    this.waits.push({ key, ...waiting })
+    const row = this.renders.get(key)
+    if (row) {
+      const meta = (row.pipelineMeta ?? {}) as Record<string, unknown>
+      Object.assign(row, {
+        status: 'queued',
+        pipelineMeta: {
+          ...meta,
+          waiting: { reason: waiting.reason, until: waiting.until.toISOString() },
+        },
+      })
+    }
   }
   attemptsCounted = 0
   async markRendering(key: string, countAttempt = true) {

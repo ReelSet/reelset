@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { isCheckIn, pipelineFor, requestedPipeline, type PipelineSettings } from './pipeline'
+import {
+  capWaitSeconds,
+  craftGate,
+  isFreshCraftMessage,
+  requestedPipeline,
+  studioWaitDelaySeconds,
+  type PipelineSettings,
+} from './pipeline'
+import { QUEUE_MAX_DELAY_SECONDS } from './constants'
 
 const settings = (over: Partial<PipelineSettings> = {}): PipelineSettings => ({
-  reelPipeline: 'classic',
+  reelPipeline: 'studio-craft',
   craftProfileName: 'craft-ds',
   studioDailySpendCapUsd: 2,
   studioConfigured: true,
@@ -11,146 +19,143 @@ const settings = (over: Partial<PipelineSettings> = {}): PipelineSettings => ({
   promptMissing: null,
   ...over,
 })
-const item = { source: 'github' as const }
 
-describe('a prompt the box would refuse', () => {
-  it('goes classic with the missing name before anything is submitted', () => {
-    expect(
-      pipelineFor(
-        { pipeline: 'studio-craft' },
-        item,
-        null,
-        settings({ promptMissing: 'studio.plan.task' }),
-        0,
-      ),
-    ).toEqual({
-      pipeline: 'classic',
-      reason: 'prompt_missing:studio.plan.task',
-      fellBackFrom: 'studio-craft',
-    })
-  })
-
-  it('does not interrupt a check-in on a job the box already has', () => {
-    const decision = pipelineFor(
-      { pipeline: 'studio-craft', deferrals: 2 },
-      item,
-      null,
-      settings({ promptMissing: 'studio.plan.task' }),
-      0,
-    )
-    expect(decision.pipeline).toBe('studio-craft')
-  })
-})
-
-describe('pipelineFor order', () => {
+describe('requestedPipeline order', () => {
   it('takes the message first', () => {
     expect(
-      pipelineFor(
-        { pipeline: 'classic' },
-        item,
-        { pipeline: 'studio-craft' },
-        settings({ reelPipeline: 'studio-craft' }),
-        0,
-      ),
-    ).toEqual({
-      pipeline: 'classic',
-      reason: 'message',
-    })
-    expect(pipelineFor({ pipeline: 'studio-craft' }, item, null, settings(), 0)).toEqual({
+      requestedPipeline({ pipeline: 'classic' }, { pipeline: 'studio-craft' }, settings()),
+    ).toEqual({ pipeline: 'classic', reason: 'message' })
+    expect(requestedPipeline({ pipeline: 'studio-craft' }, null, settings())).toEqual({
       pipeline: 'studio-craft',
       reason: 'message',
     })
   })
 
   it('then the latest done render, where null means classic', () => {
-    const s = settings({ reelPipeline: 'studio-craft' })
-    expect(pipelineFor({}, item, { pipeline: null }, s, 0)).toEqual({
+    expect(requestedPipeline({}, { pipeline: null }, settings())).toEqual({
       pipeline: 'classic',
       reason: 'latest_render',
     })
-    expect(pipelineFor({}, item, { pipeline: 'studio-craft' }, settings(), 0)).toEqual({
-      pipeline: 'studio-craft',
-      reason: 'latest_render',
-    })
+    expect(
+      requestedPipeline({}, { pipeline: 'studio-craft' }, settings({ reelPipeline: 'classic' })),
+    ).toEqual({ pipeline: 'studio-craft', reason: 'latest_render' })
   })
 
   it('reads an unknown stored pipeline as classic', () => {
-    expect(pipelineFor({}, item, { pipeline: 'mystery' }, settings(), 0).pipeline).toBe('classic')
+    expect(requestedPipeline({}, { pipeline: 'mystery' }, settings()).pipeline).toBe('classic')
   })
 
   it('then the reel_pipeline setting', () => {
-    expect(pipelineFor({}, item, null, settings(), 0)).toEqual({
+    expect(requestedPipeline({}, null, settings({ reelPipeline: 'classic' }))).toEqual({
       pipeline: 'classic',
       reason: 'setting',
     })
-    expect(pipelineFor({}, item, null, settings({ reelPipeline: 'studio-craft' }), 0)).toEqual({
-      pipeline: 'studio-craft',
-      reason: 'setting',
-    })
-  })
-
-  it('exposes the request before the studio box is consulted', () => {
-    expect(requestedPipeline({}, null, settings({ reelPipeline: 'studio-craft' }))).toEqual({
+    expect(requestedPipeline({}, null, settings())).toEqual({
       pipeline: 'studio-craft',
       reason: 'setting',
     })
   })
 })
 
-describe('pipelineFor studio-craft fallbacks', () => {
-  const craft = settings({ reelPipeline: 'studio-craft' })
+describe('craftGate: a craft job waits, it never turns into classic', () => {
+  it('goes when everything is in place and the cap has room', () => {
+    expect(craftGate(settings(), 0)).toEqual({ go: true })
+    expect(craftGate(settings(), 1.2)).toEqual({ go: true })
+  })
 
-  it('goes classic when STUDIO_BOX_URL is unset', () => {
-    expect(pipelineFor({}, item, null, { ...craft, studioConfigured: false }, 0)).toEqual({
-      pipeline: 'classic',
+  it('waits on config when STUDIO_BOX_URL is unset', () => {
+    expect(craftGate(settings({ studioConfigured: false }), 0)).toEqual({
+      go: false,
+      kind: 'config',
       reason: 'studio_unconfigured',
-      fellBackFrom: 'studio-craft',
     })
   })
 
-  it('goes classic when the profile does not resolve, with the core reason', () => {
-    expect(
-      pipelineFor({}, item, null, { ...craft, perReelUsd: null, profileError: 'model_missing' }, 0),
-    ).toEqual({
-      pipeline: 'classic',
+  it('waits on config when the profile does not resolve, with the core reason', () => {
+    expect(craftGate(settings({ perReelUsd: null, profileError: 'model_missing' }), 0)).toEqual({
+      go: false,
+      kind: 'config',
       reason: 'profile_unresolved:model_missing',
-      fellBackFrom: 'studio-craft',
     })
   })
 
-  it('goes classic when the daily cap would be exceeded by the per-reel budget', () => {
-    expect(pipelineFor({}, item, null, craft, 1.8).pipeline).toBe('classic')
-    expect(pipelineFor({}, item, null, craft, 1.8).reason).toBe('spend_cap')
-    expect(pipelineFor({}, item, null, craft, 1.2).pipeline).toBe('studio-craft')
-    expect(pipelineFor({}, item, null, craft, 0).pipeline).toBe('studio-craft')
+  it('waits on config with the name of a prompt the box would refuse', () => {
+    expect(craftGate(settings({ promptMissing: 'studio.plan.task' }), 0)).toEqual({
+      go: false,
+      kind: 'config',
+      reason: 'prompt_missing:studio.plan.task',
+    })
   })
 
-  it('applies to an explicit message and a past craft render too', () => {
-    expect(pipelineFor({ pipeline: 'studio-craft' }, item, null, craft, 1.9).reason).toBe(
-      'spend_cap',
-    )
-    expect(pipelineFor({}, item, { pipeline: 'studio-craft' }, craft, 1.9).reason).toBe('spend_cap')
+  it('waits for the cap when the daily cap would be exceeded by the per-reel budget', () => {
+    expect(craftGate(settings(), 1.8)).toEqual({
+      go: false,
+      kind: 'cap',
+      reason: 'waiting_for_cap',
+    })
+    expect(craftGate(settings(), 1.2).go).toBe(true)
   })
 
-  it('goes classic for an item with no source the box can take', () => {
-    expect(pipelineFor({}, { source: null }, null, craft, 0).reason).toBe('no_source')
+  it('treats a cap below one reel budget as a config problem, not a wait for tomorrow', () => {
+    expect(craftGate(settings({ studioDailySpendCapUsd: 0.5 }), 0)).toEqual({
+      go: false,
+      kind: 'config',
+      reason: 'cap_below_budget',
+    })
+  })
+})
+
+describe('isFreshCraftMessage', () => {
+  it('is true only for a message that starts a craft sequence', () => {
+    expect(isFreshCraftMessage({})).toBe(true)
+    expect(isFreshCraftMessage({ pipeline: 'studio-craft' })).toBe(true)
+    expect(isFreshCraftMessage({ deferrals: 2 })).toBe(false)
+    expect(isFreshCraftMessage({ accepted: true })).toBe(false)
+    expect(isFreshCraftMessage({ craftAttempt: 2 })).toBe(false)
+    expect(isFreshCraftMessage({ craftAttempt: 1 })).toBe(false)
+  })
+})
+
+describe('studioWaitDelaySeconds', () => {
+  it('starts at 45 s (10 s for a requested reel) and backs off to 10 minutes, with no end', () => {
+    expect(studioWaitDelaySeconds(1, false)).toBe(45)
+    expect(studioWaitDelaySeconds(20, false)).toBe(45)
+    expect(studioWaitDelaySeconds(21, false)).toBe(90)
+    expect(studioWaitDelaySeconds(30, false)).toBe(90)
+    expect(studioWaitDelaySeconds(1, true)).toBe(10)
+    expect(studioWaitDelaySeconds(21, true)).toBe(20)
+    for (const priority of [false, true]) {
+      expect(studioWaitDelaySeconds(100_000, priority)).toBe(600)
+    }
+  })
+})
+
+describe('capWaitSeconds', () => {
+  const at = (iso: string) => Date.parse(iso)
+
+  it('waits the whole way to 00:05 UTC when that fits in one queue delay', () => {
+    expect(capWaitSeconds(at('2026-12-05T20:00:00Z'), true)).toBe(4 * 3600 + 5 * 60)
   })
 
-  it('never lets a fallback reason touch a classic request', () => {
-    const decision = pipelineFor({}, item, null, settings({ studioConfigured: false }), 5)
-    expect(decision).toEqual({ pipeline: 'classic', reason: 'setting' })
+  it('chains 12 h hops when 00:05 UTC is further away than a queue can delay', () => {
+    const first = capWaitSeconds(at('2026-12-05T01:00:00Z'), true)
+    expect(first).toBe(QUEUE_MAX_DELAY_SECONDS)
+    const second = capWaitSeconds(at('2026-12-05T01:00:00Z') + first * 1000, true)
+    expect(second).toBe(11 * 3600 + 5 * 60 + 0)
   })
 
-  it('does not judge a check-in on the cap or the profile again', () => {
-    const message = { pipeline: 'studio-craft' as const, deferrals: 3 }
-    expect(isCheckIn(message)).toBe(true)
-    expect(
-      pipelineFor(message, item, null, { ...craft, perReelUsd: null, profileError: 'x' }, 1.99),
-    ).toEqual({ pipeline: 'studio-craft', reason: 'message' })
-    expect(
-      pipelineFor(message, item, null, { ...craft, studioConfigured: false }, 0).pipeline,
-    ).toBe('classic')
-    expect(isCheckIn({ pipeline: 'studio-craft' })).toBe(false)
-    expect(isCheckIn({ pipeline: 'classic', deferrals: 2 })).toBe(false)
+  it('wakes a normal job ten minutes after a requested reel', () => {
+    const now = at('2026-12-05T22:00:00Z')
+    expect(capWaitSeconds(now, false) - capWaitSeconds(now, true)).toBe(10 * 60)
+  })
+
+  it('never returns a delay above the queue limit or below a minute', () => {
+    for (const hour of [0, 1, 6, 12, 18, 23]) {
+      for (const priority of [false, true]) {
+        const s = capWaitSeconds(at(`2026-12-05T${String(hour).padStart(2, '0')}:30:00Z`), priority)
+        expect(s).toBeLessThanOrEqual(QUEUE_MAX_DELAY_SECONDS)
+        expect(s).toBeGreaterThanOrEqual(60)
+      }
+    }
   })
 })

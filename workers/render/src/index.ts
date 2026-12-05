@@ -10,6 +10,7 @@ import {
   SETTINGS,
   sendAlert,
   transitionItem,
+  type AlertInput,
   type Logger,
   type ReelScript,
 } from '@reelset/core'
@@ -162,6 +163,7 @@ export default {
         spend: (input: Parameters<typeof recordSpend>[1]) => recordSpend(db, input, log),
         ...tts,
         director: () => loadDirectorConfig(db, log),
+        alert: (input: AlertInput) => sendAlert(db, env.ALERT_WEBHOOK_URL, input, log),
         craft: {
           client: studioConfigured(env) ? createStudioClient(env, log) : null,
           settings: async () => ({

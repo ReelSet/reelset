@@ -311,19 +311,39 @@ describe('template upgrade sweep', () => {
 })
 
 describe('studio alerts in maintenance', () => {
-  const failed = {
+  const at = new Date(now.getTime() - 5 * 60_000).toISOString()
+  const failedRow = {
     status: 'failed' as const,
-    error: 'studio_failed',
+    error: 'studio_exhausted',
     pipeline: 'studio-craft',
-    meta: { fallback: { reason: 'failed', reasons: [] } },
+    meta: { attempts: [{ n: 1, reason: 'failed', reasons: [], at }] },
+    finishedAt: new Date(now.getTime() - 5 * 60_000),
   }
 
   it('runs the studio rate checks as part of maintenance', async () => {
-    const { deps, alerts } = setup({ craftAttemptsSince: async () => [failed, failed, failed] })
+    const { deps, alerts } = setup({
+      craftAttemptsSince: async () => [failedRow, failedRow, failedRow],
+    })
     await runMaintenance(deps)
     expect(alerts.map((a) => a.key)).toEqual(
-      expect.arrayContaining(['studio_failure_rate_high', 'studio_fallback_rate_high']),
+      expect.arrayContaining(['studio_failure_rate_high', 'studio_attempt_failure_rate_high']),
     )
+    expect(alerts.map((a) => a.key)).not.toContain('studio_fallback_rate_high')
+  })
+
+  it('does not alert on craft jobs that are only waiting for the cap or the box', async () => {
+    const waiting = {
+      status: 'queued' as const,
+      error: null,
+      pipeline: 'studio-craft',
+      meta: { waiting: { reason: 'waiting_for_cap', until: now.toISOString() } },
+      finishedAt: null,
+    }
+    const { deps, alerts } = setup({
+      craftAttemptsSince: async () => [waiting, waiting, waiting, waiting],
+    })
+    await runMaintenance(deps)
+    expect(alerts).toEqual([])
   })
 
   it('does not let a failing studio query stop the classic alerts', async () => {

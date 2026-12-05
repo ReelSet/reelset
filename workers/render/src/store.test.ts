@@ -62,12 +62,71 @@ describe('render store', () => {
     expect(h.seen[0]!.params).toContain('{"profile":"craft-ds@1"}')
   })
 
-  it('records a fallback as a failed render with its reasons, never over a done one', async () => {
+  it('reads the render pipeline_meta with the row, so attempts survive between deliveries', async () => {
+    const h = harness(() => [
+      {
+        id: 'r',
+        status: 'queued',
+        video_key: null,
+        poster_key: null,
+        started_at: null,
+        error: null,
+        pipeline_meta: { attempts: [{ n: 1, reason: 'gated' }] },
+      },
+    ])
+    const row = await createRenderStore(h.db, silentLog).ensureRender('i', 'k', 9, 'studio-craft')
+    expect(h.seen[1]!.sql).toContain('"pipeline_meta"')
+    expect(row.pipelineMeta).toEqual({ attempts: [{ n: 1, reason: 'gated' }] })
+  })
+
+  it('records an exhausted item as a failed render with its attempts, never over a done one', async () => {
     const h = harness()
-    await createRenderStore(h.db, silentLog).markFallback('k', 'studio_gated', { a: 1 })
+    await createRenderStore(h.db, silentLog).markExhausted('k', 'studio_exhausted', { a: 1 })
     expect(h.seen[0]!.sql).toMatch(/update "render" set "status" = \$1/)
     expect(h.seen[0]!.sql).toContain('"status" != $')
-    expect(h.seen[0]!.params).toEqual(expect.arrayContaining(['failed', 'studio_gated', '{"a":1}']))
+    expect(h.seen[0]!.params).toEqual(
+      expect.arrayContaining(['failed', 'studio_exhausted', '{"a":1}']),
+    )
+  })
+
+  it('puts a failed attempt back to queued with its history, ready for the next attempt', async () => {
+    const h = harness()
+    await createRenderStore(h.db, silentLog).markAttemptRetry('k', { attempts: [{ n: 1 }] })
+    const { sql, params } = h.seen[0]!
+    expect(sql).toMatch(/update "render" set "status" = \$1/)
+    expect(sql).toContain('"finished_at" = now()')
+    expect(sql).toContain('"error" = $')
+    expect(sql).toContain('"status" != $')
+    expect(params).toEqual(expect.arrayContaining(['queued', null, '{"attempts":[{"n":1}]}']))
+  })
+
+  it('restarts a failed craft render: queued, no error, no start time, zero attempts', async () => {
+    const h = harness()
+    await createRenderStore(h.db, silentLog).restartRender('k', { pipeline: 'studio-craft' })
+    const { sql, params } = h.seen[0]!
+    expect(sql).toContain('"attempts" = $')
+    expect(sql).toContain('"started_at" = $')
+    expect(sql).toContain('"finished_at" = $')
+    expect(sql).toContain('"status" != $')
+    expect(params).toEqual(
+      expect.arrayContaining(['queued', 0, '{"pipeline":"studio-craft"}', 'k', 'done']),
+    )
+  })
+
+  it('records a wait on the row: queued, with the reason and the time it is expected to end', async () => {
+    const h = harness()
+    const until = new Date('2026-12-06T00:15:00Z')
+    await createRenderStore(h.db, silentLog).markWaiting('k', { reason: 'waiting_for_cap', until })
+    const { sql, params } = h.seen[0]!
+    expect(sql).toContain("coalesce(pipeline_meta, '{}'::jsonb) ||")
+    expect(sql).toContain('"status" in ($')
+    expect(params).toEqual(
+      expect.arrayContaining([
+        '{"waiting":{"reason":"waiting_for_cap","until":"2026-12-06T00:15:00.000Z"}}',
+        'queued',
+        'rendering',
+      ]),
+    )
   })
 
   it('reads the newest done render with a video for the item', async () => {
@@ -116,27 +175,41 @@ describe('maintenance store', () => {
     expect(h.seen[0]!.sql).toContain('as "latest_pipeline"')
   })
 
-  it('reads craft attempts: craft renders and classic ones routed away from craft', async () => {
+  it('reads craft rows with their finish time, including ones still being retried', async () => {
     const since = new Date('2026-12-05T00:00:00Z')
+    const finished = new Date('2026-12-05T10:00:00Z')
     const h = harness(() => [
       {
-        status: 'failed',
-        error: 'studio_gated',
+        status: 'queued',
+        error: null,
         pipeline: 'studio-craft',
-        pipeline_meta: { a: 1 },
+        pipeline_meta: { attempts: [{ n: 1, reason: 'gated' }] },
+        finished_at: finished,
       },
     ])
     const rows = await createMaintenanceStore(h.db, silentLog).craftAttemptsSince(since)
     expect(rows).toEqual([
-      { status: 'failed', error: 'studio_gated', pipeline: 'studio-craft', meta: { a: 1 } },
+      {
+        status: 'queued',
+        error: null,
+        pipeline: 'studio-craft',
+        meta: { attempts: [{ n: 1, reason: 'gated' }] },
+        finishedAt: finished,
+      },
     ])
     const { sql, params } = h.seen[0]!
     expect(sql).toContain('from "render"')
-    expect(sql).toContain("pipeline = 'studio-craft'")
-    expect(sql).toContain("pipeline_meta ->> 'fellBackFrom' = 'studio-craft'")
-    expect(sql).toContain('"finished_at" >=')
+    expect(sql).toContain('"pipeline" = $')
+    expect(sql).toContain('coalesce(finished_at, started_at, created_at) >=')
+    expect(sql).not.toContain('fellBackFrom')
     expect(params).toContain(since)
-    expect(params).toEqual(expect.arrayContaining(['done', 'failed']))
+    expect(params).toContain('studio-craft')
+  })
+
+  it('leaves craft rows out of the dead-letter count', async () => {
+    const h = harness(() => [{ n: '0' }])
+    await createMaintenanceStore(h.db, silentLog).deadLetteredSince(new Date())
+    expect(h.seen[0]!.sql).toContain("left(coalesce(error, ''), 7) <> 'studio_'")
   })
 
   it('does not count handled studio fallbacks in the failure rate', async () => {

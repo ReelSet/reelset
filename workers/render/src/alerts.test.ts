@@ -1,9 +1,9 @@
 import type { AlertInput } from '@reelset/core'
 import { describe, expect, it } from 'vitest'
 import {
+  attemptBucket,
   checkStudioAlerts,
-  classifyAttempt,
-  fallbackBucket,
+  craftAttemptsOf,
   studioCapExceeded,
   studioJobEstimateUsd,
   summarizeAttempts,
@@ -12,25 +12,39 @@ import {
 import { silentLog } from './testing'
 
 const now = new Date('2026-12-05T12:00:00Z')
+const minutesAgo = (m: number) => new Date(now.getTime() - m * 60_000)
 
-const shipped: CraftAttemptRow = { status: 'done', error: null, pipeline: 'studio-craft', meta: {} }
-const fell = (reason: string, reasons: string[] = []): CraftAttemptRow => ({
-  status: 'failed',
-  error: `studio_${reason}`,
-  pipeline: 'studio-craft',
-  meta: { fallback: { reason, reasons } },
-})
-const routedClassic = (reason: string): CraftAttemptRow => ({
+const shipped = (finished = minutesAgo(5), attempts: unknown[] = []): CraftAttemptRow => ({
   status: 'done',
   error: null,
-  pipeline: 'classic',
-  meta: { fellBackFrom: 'studio-craft', reason },
+  pipeline: 'studio-craft',
+  meta: { attempts },
+  finishedAt: finished,
+})
+const attempt = (n: number, reason: string, ago = 5, reasons: string[] = []) => ({
+  n,
+  reason,
+  reasons,
+  at: minutesAgo(ago).toISOString(),
+})
+/** A craft row that is still being retried: its failed attempts live in the meta only. */
+const retrying = (...attempts: ReturnType<typeof attempt>[]): CraftAttemptRow => ({
+  status: 'queued',
+  error: null,
+  pipeline: 'studio-craft',
+  meta: { attempts },
+  finishedAt: null,
+})
+const exhausted = (...attempts: ReturnType<typeof attempt>[]): CraftAttemptRow => ({
+  status: 'failed',
+  error: 'studio_exhausted',
+  pipeline: 'studio-craft',
+  meta: { attempts },
+  finishedAt: minutesAgo(1),
 })
 
 describe('daily cap rule', () => {
   it('reserves the full peak-safe budget for every job, at any hour', () => {
-    // The measured worst peak run is $0.83 and an off-peak run $0.38; the profile budget is $1.00.
-    // The check never scales the reserve down for an off-peak start, so a peak-window job fits.
     expect(studioJobEstimateUsd(1)).toBe(1)
     expect(studioCapExceeded({ spentTodayUsd: 1.1, perReelUsd: 1, capUsd: 2 })).toBe(true)
     expect(studioCapExceeded({ spentTodayUsd: 0.9, perReelUsd: 1, capUsd: 2 })).toBe(false)
@@ -40,87 +54,104 @@ describe('daily cap rule', () => {
     expect(studioCapExceeded({ spentTodayUsd: 1, perReelUsd: 1, capUsd: 2 })).toBe(false)
     expect(studioCapExceeded({ spentTodayUsd: 1.01, perReelUsd: 1, capUsd: 2 })).toBe(true)
   })
+})
 
-  it('matches the plan example: $1.80 spent and a $0.80 budget goes classic', () => {
-    expect(studioCapExceeded({ spentTodayUsd: 1.8, perReelUsd: 0.8, capUsd: 2 })).toBe(true)
+describe('attemptBucket', () => {
+  it('maps the box and worker reasons onto gate, honesty, size, timeout and crashed', () => {
+    expect(attemptBucket('gated', ['s1:honesty:POC', 's2:honesty:1970'])).toBe('honesty')
+    expect(attemptBucket('gated', ['s1:honesty:POC', 's2:safety:fetch'])).toBe('gate')
+    expect(attemptBucket('gated', [])).toBe('gate')
+    expect(attemptBucket('too_large')).toBe('size')
+    expect(attemptBucket('timeout')).toBe('timeout')
+    for (const r of ['failed', 'absent', 'bad_report']) expect(attemptBucket(r)).toBe('crashed')
+    expect(attemptBucket('weird')).toBe('other')
   })
 })
 
-describe('fallbackBucket', () => {
-  it('maps the box and worker reasons onto gate, honesty, cap, size and timeout', () => {
-    expect(fallbackBucket('gated', ['s1:honesty:POC', 's2:honesty:1970'])).toBe('honesty')
-    expect(fallbackBucket('gated', ['s1:honesty:POC', 's2:safety:fetch'])).toBe('gate')
-    expect(fallbackBucket('gated', [])).toBe('gate')
-    expect(fallbackBucket('spend_cap')).toBe('cap')
-    expect(fallbackBucket('too_large')).toBe('size')
-    for (const r of ['timeout', 'busy_timeout', 'unreachable_timeout']) {
-      expect(fallbackBucket(r)).toBe('timeout')
-    }
-    for (const r of ['failed', 'absent', 'bad_report', 'profile_unresolved', 'weird']) {
-      expect(fallbackBucket(r)).toBe('other')
-    }
-  })
-})
+describe('craftAttemptsOf', () => {
+  const since = minutesAgo(60)
 
-describe('classifyAttempt', () => {
-  it('tells a shipped craft reel from a fallback and a routing-time classic', () => {
-    expect(classifyAttempt(shipped)).toEqual({ shipped: true, failure: false })
-    expect(classifyAttempt(fell('gated'))).toMatchObject({
-      shipped: false,
-      failure: false,
-      bucket: 'gate',
-    })
-    expect(classifyAttempt(routedClassic('spend_cap'))).toMatchObject({
-      shipped: false,
-      failure: false,
-      bucket: 'cap',
-    })
-    expect(classifyAttempt(routedClassic('studio_unconfigured'))).toMatchObject({ bucket: 'other' })
+  it('reads failed attempts from the meta of a row that is still being retried', () => {
+    const out = craftAttemptsOf([retrying(attempt(1, 'gated'), attempt(2, 'failed'))], since)
+    expect(out.map((a) => [a.shipped, a.reason])).toEqual([
+      [false, 'gated'],
+      [false, 'failed'],
+    ])
   })
 
-  it('counts a broken or lost studio run as a failure but not a policy fallback', () => {
-    for (const reason of ['failed', 'absent', 'bad_report', 'timeout', 'unreachable_timeout']) {
-      expect(classifyAttempt(fell(reason)).failure).toBe(true)
+  it('counts the shipped attempt of a done row on top of its earlier failures', () => {
+    const out = craftAttemptsOf([shipped(minutesAgo(5), [attempt(1, 'gated', 20)])], since)
+    expect(out.map((a) => a.shipped)).toEqual([false, true])
+  })
+
+  it('leaves out attempts older than the window', () => {
+    const out = craftAttemptsOf(
+      [retrying(attempt(1, 'gated', 300), attempt(2, 'failed', 10))],
+      since,
+    )
+    expect(out.map((a) => a.reason)).toEqual(['failed'])
+    expect(craftAttemptsOf([shipped(minutesAgo(300))], since)).toEqual([])
+  })
+
+  it('counts an exhausted item by every one of its attempts', () => {
+    const out = craftAttemptsOf(
+      [exhausted(attempt(1, 'gated'), attempt(2, 'gated'), attempt(3, 'timeout'))],
+      since,
+    )
+    expect(out).toHaveLength(3)
+    expect(out.every((a) => !a.shipped)).toBe(true)
+  })
+
+  it('also reads the attempts a restart set aside', () => {
+    const row: CraftAttemptRow = {
+      ...retrying(),
+      meta: { attempts: [], earlier: [attempt(1, 'failed', 30)] },
     }
-    for (const reason of [
-      'gated',
-      'spend_cap',
-      'too_large',
-      'busy_timeout',
-      'profile_unresolved',
-    ]) {
-      expect(classifyAttempt(fell(reason)).failure).toBe(false)
-    }
-    const stuck: CraftAttemptRow = {
+    expect(craftAttemptsOf([row], since).map((a) => a.reason)).toEqual(['failed'])
+  })
+
+  it('reads a row written before attempts existed from its studio_ error', () => {
+    const old: CraftAttemptRow = {
       status: 'failed',
-      error: 'stuck_timeout',
+      error: 'studio_gated',
       pipeline: 'studio-craft',
-      meta: null,
+      meta: { fallback: { reason: 'gated', reasons: ['a:honesty:x'] } },
+      finishedAt: minutesAgo(10),
     }
-    expect(classifyAttempt(stuck)).toMatchObject({ failure: true, shipped: false, bucket: 'other' })
+    const out = craftAttemptsOf([old], since)
+    expect(out).toEqual([
+      expect.objectContaining({ shipped: false, reason: 'gated', reasons: ['a:honesty:x'] }),
+    ])
   })
 
-  it('reads the reason from the error when the meta is missing', () => {
-    const row: CraftAttemptRow = { ...fell('too_large'), meta: null }
-    expect(classifyAttempt(row)).toMatchObject({ bucket: 'size' })
+  it('ignores classic rows and garbage meta', () => {
+    const classic: CraftAttemptRow = {
+      status: 'done',
+      error: null,
+      pipeline: null,
+      meta: null,
+      finishedAt: minutesAgo(5),
+    }
+    const junk: CraftAttemptRow = { ...retrying(), meta: { attempts: 'nope' } }
+    expect(craftAttemptsOf([classic, junk], since)).toEqual([])
   })
 })
 
 describe('summarizeAttempts', () => {
-  it('counts attempts, failures, fallbacks and the buckets', () => {
-    const summary = summarizeAttempts([
-      shipped,
-      fell('gated', ['a:honesty:POC']),
-      fell('gated', ['a:structure:x']),
-      fell('timeout'),
-      routedClassic('spend_cap'),
-      fell('too_large'),
-    ])
-    expect(summary).toEqual({
+  it('counts attempts, failures and the buckets', () => {
+    const rows = [
+      shipped(),
+      retrying(attempt(1, 'gated', 5, ['a:honesty:POC'])),
+      retrying(attempt(1, 'gated', 5, ['a:structure:x'])),
+      retrying(attempt(1, 'timeout')),
+      retrying(attempt(1, 'too_large')),
+      retrying(attempt(1, 'failed')),
+    ]
+    expect(summarizeAttempts(craftAttemptsOf(rows, minutesAgo(60)))).toEqual({
       attempts: 6,
-      failures: 1,
-      fallbacks: 5,
-      buckets: { gate: 1, honesty: 1, cap: 1, size: 1, timeout: 1, other: 0 },
+      failures: 5,
+      broke: 2,
+      buckets: { gate: 1, honesty: 1, size: 1, timeout: 1, crashed: 1, other: 0 },
     })
   })
 })
@@ -149,8 +180,8 @@ describe('checkStudioAlerts', () => {
     }
   }
 
-  it('fires studio_failure_rate_high above 20% failures in the last hour', async () => {
-    const r = run([shipped, shipped, shipped, fell('failed')], [])
+  it('fires studio_failure_rate_high above 20% broken attempts in the last hour', async () => {
+    const r = run([shipped(), shipped(), shipped(), retrying(attempt(1, 'failed'))], [])
     await r.go()
     expect(r.alerts).toHaveLength(1)
     expect(r.alerts[0]).toMatchObject({
@@ -162,43 +193,46 @@ describe('checkStudioAlerts', () => {
   })
 
   it('stays quiet at exactly 20% and under the minimum attempts', async () => {
-    const edge = run([shipped, shipped, shipped, shipped, fell('failed')], [])
+    const edge = run(
+      [shipped(), shipped(), shipped(), shipped(), retrying(attempt(1, 'failed'))],
+      [],
+    )
     await edge.go()
     expect(edge.alerts).toEqual([])
-    const lone = run([fell('failed')], [])
+    const lone = run([retrying(attempt(1, 'failed'))], [])
     await lone.go()
     expect(lone.alerts).toEqual([])
   })
 
-  it('does not count policy fallbacks as failures', async () => {
-    const r = run([fell('gated'), fell('gated'), fell('spend_cap')], [])
+  it('does not count a gate or size refusal as a broken studio', async () => {
+    const r = run([retrying(attempt(1, 'gated'), attempt(2, 'gated'), attempt(3, 'too_large'))], [])
     await r.go()
     expect(r.alerts.find((a) => a.key === 'studio_failure_rate_high')).toBeUndefined()
   })
 
-  it('fires studio_fallback_rate_high above 30% of 24 h attempts, broken down by reason', async () => {
+  it('fires studio_attempt_failure_rate_high above 30% of 24 h attempts, broken down by reason', async () => {
     const day = [
-      shipped,
-      shipped,
-      shipped,
-      fell('gated', ['x:honesty:POC']),
-      fell('gated', ['x:safety:fetch']),
-      routedClassic('spend_cap'),
-      fell('too_large'),
+      shipped(),
+      shipped(),
+      shipped(),
+      retrying(attempt(1, 'gated', 60, ['x:honesty:POC'])),
+      retrying(attempt(1, 'gated', 60, ['x:safety:fetch'])),
+      retrying(attempt(1, 'timeout', 60)),
+      retrying(attempt(1, 'too_large', 60)),
     ]
     const r = run([], day)
     await r.go()
     expect(r.alerts).toHaveLength(1)
     expect(r.alerts[0]).toMatchObject({
-      key: 'studio_fallback_rate_high',
+      key: 'studio_attempt_failure_rate_high',
       fields: {
         attempts: 7,
-        fallbacks: 4,
+        failed: 4,
         gate: 1,
         honesty: 1,
-        cap: 1,
         size: 1,
-        timeout: 0,
+        timeout: 1,
+        crashed: 0,
         other: 0,
       },
     })
@@ -208,27 +242,31 @@ describe('checkStudioAlerts', () => {
     const edge = run(
       [],
       [
-        shipped,
-        shipped,
-        shipped,
-        shipped,
-        shipped,
-        shipped,
-        shipped,
-        fell('gated'),
-        fell('gated'),
-        fell('gated'),
+        ...Array.from({ length: 7 }, () => shipped()),
+        retrying(attempt(1, 'gated', 60), attempt(2, 'gated', 60), attempt(3, 'gated', 60)),
       ],
     )
     await edge.go()
     expect(edge.alerts).toEqual([])
-    const few = run([], [fell('gated'), fell('gated')])
+    const few = run([], [retrying(attempt(1, 'gated', 60), attempt(2, 'gated', 60))])
     await few.go()
     expect(few.alerts).toEqual([])
   })
 
+  it('never fires the removed classic fallback alert', async () => {
+    const r = run(
+      [],
+      [retrying(attempt(1, 'gated', 60), attempt(2, 'gated', 60), attempt(3, 'gated', 60))],
+    )
+    await r.go()
+    expect(r.alerts.map((a) => a.key)).not.toContain('studio_fallback_rate_high')
+  })
+
   it('never puts reason text in the alert, only counts', async () => {
-    const r = run([], [fell('gated', ['secret-prompt-text:honesty:x']), fell('gated'), shipped])
+    const r = run(
+      [],
+      [retrying(attempt(1, 'gated', 60, ['secret-prompt-text:honesty:x'])), shipped(), shipped()],
+    )
     await r.go()
     expect(JSON.stringify(r.alerts)).not.toContain('secret-prompt-text')
   })

@@ -1,11 +1,15 @@
-import { StaleTransitionError, renderKey } from '@reelset/core'
+import { StaleTransitionError, renderKey, type AlertInput } from '@reelset/core'
 import { describe, expect, it } from 'vitest'
 import { processRenderJob, type ConsumerDeps, type JobResult } from './consumer'
 import {
   BUSY_MAX_DEFERRALS,
-  PRIORITY_BUSY_RETRY_DELAY_SECONDS,
+  QUEUE_MAX_DELAY_SECONDS,
+  STUDIO_ATTEMPT_RETRY_DELAY_SECONDS,
   STUDIO_CHECK_IN_DELAY_SECONDS,
+  STUDIO_CONFIG_RETRY_DELAY_SECONDS,
+  STUDIO_MAX_ATTEMPTS,
   STUDIO_TIME_LIMIT_MS,
+  STUDIO_UNREACHABLE_ALERT_MS,
   TEMPLATE_VERSION,
 } from './constants'
 import {
@@ -18,7 +22,7 @@ import {
   makeResolved,
   missingModel,
 } from './craft-testing'
-import type { StudioJob } from './craft'
+import type { StudioJob, StudioState } from './craft'
 import { RenderJobError } from './errors'
 import { posterKeyFor, videoKeyFor } from './keys'
 import {
@@ -66,12 +70,17 @@ type SetupOptions = {
   now?: number
 }
 
+const T0 = Date.parse('2026-12-05T10:00:00Z')
+
 function setup(opts: SetupOptions = {}) {
   const studio = opts.studio === undefined ? new FakeStudio() : opts.studio
   const store = opts.store ?? new FakeStore()
   const container = opts.container ?? new FakeContainer()
   const media = opts.media ?? new FakeMedia()
   const rec = recorders()
+  const clock = { t: opts.now ?? T0 }
+  store.nowForStart = () => new Date(clock.t)
+  const alerts: AlertInput[] = []
   const deps: ConsumerDeps = {
     store,
     box: container,
@@ -91,10 +100,13 @@ function setup(opts: SetupOptions = {}) {
         pageUrl: 'https://www.pexels.com/video/server-rack-1/',
       },
     ],
+    alert: async (input) => {
+      alerts.push(input)
+    },
     log: opts.log ?? silentLog,
-    ...(opts.now ? { now: () => opts.now! } : {}),
+    now: () => clock.t,
   }
-  return { deps, studio, store, container, media, rec }
+  return { deps, studio, store, container, media, rec, alerts, clock }
 }
 
 const first = { itemId: ITEM_ID }
@@ -128,11 +140,72 @@ async function seedRunning(store: FakeStore, startedAt: Date) {
   return key
 }
 
-const toClassic = (extra: object = {}): JobResult => ({
+/** The next craft attempt of the same item: never a classic message. */
+const nextAttempt = (n: number, extra: object = {}): JobResult => ({
   action: 'defer',
-  delaySeconds: 0,
-  message: { itemId: ITEM_ID, pipeline: 'classic', ...extra },
+  delaySeconds: STUDIO_ATTEMPT_RETRY_DELAY_SECONDS,
+  message: { itemId: ITEM_ID, pipeline: 'studio-craft', craftAttempt: n, ...extra },
 })
+
+const asMessage = (result: JobResult) => (result as { message: object }).message
+
+type Ctx = ReturnType<typeof setup>
+
+/** Follows deferred messages like the queue does, advancing the clock by each delay. */
+async function drive(ctx: Ctx, first: object, max = 80) {
+  const results: JobResult[] = []
+  const messages: object[] = [first]
+  let current: object | null = first
+  for (let i = 0; i < max && current; i++) {
+    const result = await processRenderJob(ctx.deps, current, 1)
+    results.push(result)
+    if (result.action === 'defer') {
+      ctx.clock.t += result.delaySeconds * 1000
+      current = result.message
+      messages.push(current)
+    } else current = null
+  }
+  return { results, messages }
+}
+
+const isClassic = (message: object) => (message as { pipeline?: string }).pipeline === 'classic'
+
+class SimBox extends FakeStudio {
+  jobs = new Map<string, StudioState>()
+  /** What becomes of each newly accepted job, in order; the default is a finished reel. */
+  plan: StudioState[] = []
+  otherJobRunning = false
+  unreachable = false
+  async submit(job: StudioJob) {
+    this.calls.push('submit')
+    if (this.unreachable) throw new RenderJobError('container_unreachable', 'down')
+    if (this.jobs.has(job.jobId)) return { state: 'running' as const }
+    if (this.otherJobRunning) throw new RenderJobError('busy', 'busy')
+    this.jobs.set(job.jobId, this.plan.shift() ?? doneState())
+    this.submitted.push(job)
+    return { state: 'running' as const }
+  }
+  async state(jobId = '') {
+    this.calls.push('state')
+    if (this.unreachable) throw new RenderJobError('container_unreachable', 'down')
+    return this.jobs.get(jobId) ?? { state: 'absent' as const }
+  }
+  async remove(jobId = '') {
+    this.calls.push('remove')
+    this.jobs.delete(jobId)
+  }
+}
+
+const gatedState = (): StudioState => ({
+  state: 'gated',
+  reasons: ['s1:honesty:POC'],
+  report: makeReport({ gateReasons: ['honesty'] }),
+})
+const failedState = (): StudioState => ({ state: 'failed', reasons: ['budget'] })
+const absentState = (): StudioState => ({ state: 'absent' })
+
+const firstRetry = (store: FakeStore) =>
+  (store.retries[0]!.meta.attempts as { reason: string }[])[0]!.reason
 
 describe('studio-craft routing', () => {
   it('hands the job to the studio box and defers 45 s as a check-in, using no retry', async () => {
@@ -232,12 +305,12 @@ describe('studio-craft routing', () => {
     expect(store.attemptsCounted).toBe(0)
   })
 
-  it('keeps the priority flag through check-ins', async () => {
+  it('keeps the priority flag and the attempt number through check-ins', async () => {
     const store = new FakeStore()
     const started = new Date('2026-12-05T10:00:00Z')
     await seedRunning(store, started)
     const { deps } = setup({ store, now: started.getTime() + 1000 })
-    const result = await processRenderJob(deps, checkIn(1, { priority: true }), 1)
+    const result = await processRenderJob(deps, checkIn(1, { priority: true, craftAttempt: 2 }), 1)
     expect(result).toMatchObject({
       action: 'defer',
       message: {
@@ -246,8 +319,18 @@ describe('studio-craft routing', () => {
         pipeline: 'studio-craft',
         accepted: true,
         priority: true,
+        craftAttempt: 2,
       },
     })
+  })
+
+  it('gives a later attempt its own box job id, so a leftover job cannot answer for it', async () => {
+    const { deps, studio } = setup()
+    await processRenderJob(deps, first, 1)
+    await processRenderJob(deps, { itemId: ITEM_ID, pipeline: 'studio-craft', craftAttempt: 2 }, 1)
+    const [one, two] = studio!.submitted.map((j) => j.jobId)
+    expect(one).toMatch(/^r[0-9a-f]{40}$/)
+    expect(two).toBe(`${one}-a2`)
   })
 })
 
@@ -356,16 +439,17 @@ describe('studio-craft done', () => {
     expect(rec.transitions.at(-1)).toMatchObject({ to: 'rendered' })
   })
 
-  it('falls back when the report is over 64 MB (too_large) and never downloads it', async () => {
+  it('starts the next attempt when the report is over 64 MB (too_large) and never downloads it', async () => {
     const { deps, studio, store, key } = await doneSetup({
       video: { bytes: 65 * MB, durationSec: 97.3, width: 1080, height: 1920, crf: 24 },
     })
-    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual(toClassic())
+    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual(nextAttempt(2))
     expect(studio!.calls).toEqual(['state', 'remove'])
-    expect(store.fallbacks[0]).toMatchObject({ key, error: 'studio_too_large' })
+    expect(firstRetry(store)).toBe('too_large')
+    expect(store.retries[0]!.key).toBe(key)
   })
 
-  it('falls back when the stream outgrows the cap although the report said less', async () => {
+  it('starts the next attempt when the stream outgrows the cap although the report said less', async () => {
     const studio = new FakeStudio()
     studio.videoBytes = 70 * MB
     studio.videoLengthHeader = null
@@ -373,38 +457,57 @@ describe('studio-craft done', () => {
       { video: { bytes: 64 * MB, durationSec: 97.3, width: 1080, height: 1920, crf: 24 } },
       studio,
     )
-    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual(toClassic())
+    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual(nextAttempt(2))
     expect(media.puts).toEqual([])
-    expect(store.fallbacks[0]!.error).toBe('studio_too_large')
+    expect(firstRetry(store)).toBe('too_large')
   })
 
-  it('falls back when the download length disagrees with the report', async () => {
+  it('starts the next attempt when the download length disagrees with the report', async () => {
     const studio = new FakeStudio()
     studio.videoBytes = 999
     studio.videoLengthHeader = 999
     const { deps, media, store } = await doneSetup({}, studio)
-    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual(toClassic())
+    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual(nextAttempt(2))
     expect(media.puts).toEqual([])
-    expect(store.fallbacks[0]!.error).toBe('studio_bad_report')
+    expect(firstRetry(store)).toBe('bad_report')
   })
 
-  it('falls back when a done job has no video in its report', async () => {
+  it('starts the next attempt when a done job has no video in its report', async () => {
     const { deps, store } = await doneSetup({ video: undefined })
-    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual(toClassic())
-    expect(store.fallbacks[0]!.error).toBe('studio_bad_report')
+    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual(nextAttempt(2))
+    expect(firstRetry(store)).toBe('bad_report')
   })
 
-  it('retries, keeping the render in rendering, when the download fails in transit', async () => {
+  it('keeps waiting, with the accepted mark, when the download fails in transit', async () => {
     const studio = new FakeStudio()
     studio.failVideoDownload = new RenderJobError('container_unreachable', 'reset')
     const { deps, store, key } = await doneSetup({}, studio)
-    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual({
-      action: 'retry',
-      delaySeconds: 30,
+    expect(await processRenderJob(deps, checkIn(10), 1)).toMatchObject({
+      action: 'defer',
+      delaySeconds: 45,
+      message: { itemId: ITEM_ID, pipeline: 'studio-craft', deferrals: 11, accepted: true },
     })
     expect(store.renders.get(key)!.status).toBe('rendering')
     expect(store.calls).not.toContain('retry_pending')
     expect(studio.calls).not.toContain('remove')
+    expect(store.retries).toEqual([])
+  })
+
+  it('keeps the attempt history on a reel that shipped after an earlier attempt failed', async () => {
+    const studio = new FakeStudio()
+    studio.state_ = doneState()
+    const store = new FakeStore()
+    const started = new Date('2026-12-05T10:00:00Z')
+    const key = await seedRunning(store, started)
+    store.renders.get(key)!.pipelineMeta = {
+      pipeline: 'studio-craft',
+      attempts: [{ n: 1, reason: 'gated', reasons: ['x'], at: '2026-12-05T09:00:00.000Z' }],
+    }
+    const { deps } = setup({ studio, store, now: started.getTime() + 60_000 })
+    await processRenderJob(deps, checkIn(3, { craftAttempt: 2 }), 1)
+    expect(store.renders.get(key)!.done!.pipelineMeta).toMatchObject({
+      attempts: [{ n: 1, reason: 'gated', reasons: ['x'] }],
+    })
   })
 
   it('acks a stale transition from another delivery', async () => {
@@ -434,10 +537,10 @@ describe('studio-craft done', () => {
   })
 })
 
-describe('studio-craft falls back to classic once', () => {
-  async function stateCase(state: Parameters<typeof Object.assign>[1], now = 60_000) {
+describe('studio-craft: a failed attempt starts the next one, never classic', () => {
+  async function stateCase(state: StudioState, now = 60_000) {
     const studio = new FakeStudio()
-    studio.state_ = state as never
+    studio.state_ = state
     const store = new FakeStore()
     const started = new Date('2026-12-05T10:00:00Z')
     const key = await seedRunning(store, started)
@@ -445,63 +548,172 @@ describe('studio-craft falls back to classic once', () => {
     return { ...ctx, key }
   }
 
-  it('on gated, with the gate reasons and the spend of the attempt', async () => {
-    const { deps, studio, store, key, rec } = await stateCase({
+  it('on gated: records the reasons and the spend, removes the box job, queues attempt 2', async () => {
+    const { deps, studio, store, key, rec, container } = await stateCase({
       state: 'gated',
       reasons: ['claims-match-facts: line 3', 'citation check failed'],
       report: makeReport({ gateReasons: ['claims-match-facts'] }),
     })
-    expect(await processRenderJob(deps, checkIn(4), 1)).toEqual(toClassic())
+    expect(await processRenderJob(deps, checkIn(4), 1)).toEqual(nextAttempt(2))
     expect(studio!.calls).toEqual(['state', 'remove'])
-    expect(store.fallbacks).toHaveLength(1)
-    expect(store.fallbacks[0]).toMatchObject({ key, error: 'studio_gated' })
-    expect(store.fallbacks[0]!.meta).toMatchObject({
+    expect(store.retries).toHaveLength(1)
+    expect(store.retries[0]!.key).toBe(key)
+    expect(store.retries[0]!.meta).toMatchObject({
       pipeline: 'studio-craft',
-      fallback: {
-        reason: 'gated',
-        reasons: ['claims-match-facts: line 3', 'citation check failed'],
-      },
+      attempts: [
+        {
+          n: 1,
+          reason: 'gated',
+          reasons: ['claims-match-facts: line 3', 'citation check failed'],
+          at: '2026-12-05T10:01:00.000Z',
+        },
+      ],
       gateReasons: ['claims-match-facts'],
       profile: 'craft-ds@1',
     })
+    expect(store.renders.get(key)!.status).toBe('queued')
+    expect(store.exhausted).toEqual([])
     expect(rec.spends).toHaveLength(3)
     expect(rec.transitions).toEqual([])
+    expect(container.requests).toEqual([])
   })
 
-  it('on failed', async () => {
-    const { deps, store } = await stateCase({ state: 'failed', reasons: ['budget'] })
-    expect(await processRenderJob(deps, checkIn(4), 1)).toEqual(toClassic())
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_failed' })
-    expect(store.fallbacks[0]!.meta).toMatchObject({
-      fallback: { reason: 'failed', reasons: ['budget'] },
-    })
+  it.each([
+    ['failed', failedState(), 'failed', ['budget']],
+    ['absent after submit (the box lost the job)', absentState(), 'absent', []],
+  ])('on %s', async (_name, state, reason, reasons) => {
+    const { deps, store } = await stateCase(state)
+    expect(await processRenderJob(deps, checkIn(4), 1)).toEqual(nextAttempt(2))
+    expect(store.retries[0]!.meta.attempts).toMatchObject([{ n: 1, reason, reasons }])
   })
 
-  it('on absent after submit (the box lost the job)', async () => {
-    const { deps, store } = await stateCase({ state: 'absent' })
-    expect(await processRenderJob(deps, checkIn(4), 1)).toEqual(toClassic())
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_absent' })
-  })
-
-  it('past the 40 minute studio limit, without asking the box', async () => {
+  it('past the 40 minute limit while the box still runs it', async () => {
     const { deps, studio, store } = await stateCase(
       { state: 'running' },
       STUDIO_TIME_LIMIT_MS + 1000,
     )
-    expect(await processRenderJob(deps, checkIn(60), 1)).toEqual(toClassic())
-    expect(studio!.calls).toEqual(['remove'])
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_timeout' })
+    expect(await processRenderJob(deps, checkIn(60), 1)).toEqual(nextAttempt(2))
+    expect(studio!.calls).toEqual(['state', 'remove'])
+    expect(firstRetry(store)).toBe('timeout')
   })
 
-  it('and keeps the queue-jump flag on the classic job', async () => {
-    const { deps } = await stateCase({ state: 'failed' })
+  it('past the limit it still ships a job the box finished meanwhile', async () => {
+    const { deps, rec } = await stateCase(doneState(), STUDIO_TIME_LIMIT_MS + 1000)
+    expect(await processRenderJob(deps, checkIn(60), 1)).toEqual({ action: 'ack' })
+    expect(rec.transitions.at(-1)).toMatchObject({ to: 'rendered' })
+  })
+
+  it('keeps the queue-jump flag on the next attempt', async () => {
+    const { deps } = await stateCase(failedState())
     expect(await processRenderJob(deps, checkIn(4, { priority: true }), 1)).toEqual(
-      toClassic({ priority: true }),
+      nextAttempt(2, { priority: true }),
     )
   })
 
-  it('and a redelivery after the fallback only re-queues the classic job', async () => {
+  it('numbers the attempts and keeps the earlier ones in the meta', async () => {
+    const store = new FakeStore()
+    const started = new Date('2026-12-05T10:00:00Z')
+    const key = await seedRunning(store, started)
+    store.renders.get(key)!.pipelineMeta = {
+      pipeline: 'studio-craft',
+      attempts: [{ n: 1, reason: 'gated', reasons: ['a'], at: '2026-12-05T09:00:00.000Z' }],
+    }
     const studio = new FakeStudio()
+    studio.state_ = failedState()
+    const { deps } = setup({ studio, store, now: started.getTime() + 60_000 })
+    expect(await processRenderJob(deps, checkIn(4, { craftAttempt: 2 }), 1)).toEqual(nextAttempt(3))
+    expect(store.retries[0]!.meta.attempts).toMatchObject([
+      { n: 1, reason: 'gated', reasons: ['a'] },
+      { n: 2, reason: 'failed', reasons: ['budget'] },
+    ])
+  })
+
+  it('gated, then attempt 2 on a fresh box job, then done', async () => {
+    const box = new SimBox()
+    box.plan = [gatedState(), doneState()]
+    const ctx = setup({ studio: box })
+    const key = await craftKey()
+    const { results, messages } = await drive(ctx, first)
+
+    expect(results.at(-1)).toEqual({ action: 'ack' })
+    expect(box.submitted.map((j) => j.jobId)).toHaveLength(2)
+    expect(box.submitted[1]!.jobId).toBe(`${box.submitted[0]!.jobId}-a2`)
+    expect(messages.some(isClassic)).toBe(false)
+    expect(messages).toContainEqual({ itemId: ITEM_ID, pipeline: 'studio-craft', craftAttempt: 2 })
+    expect(ctx.container.requests).toEqual([])
+    const row = ctx.store.renders.get(key)!
+    expect(row.status).toBe('done')
+    expect(row.done!.pipelineMeta).toMatchObject({
+      attempts: [{ n: 1, reason: 'gated', reasons: ['s1:honesty:POC'] }],
+    })
+    expect(ctx.rec.transitions.map((t) => `${t.from}->${t.to}`)).toEqual([
+      'embedded->voiced',
+      'voiced->rendered',
+    ])
+    expect(ctx.alerts).toEqual([])
+  })
+
+  it('three failed attempts fail the item as studio_exhausted, with no classic message ever', async () => {
+    const box = new SimBox()
+    box.plan = [gatedState(), failedState(), absentState()]
+    const ctx = setup({ studio: box })
+    const key = await craftKey()
+    const { results, messages } = await drive(ctx, first)
+
+    expect(results.at(-1)).toEqual({ action: 'ack' })
+    expect(messages.some(isClassic)).toBe(false)
+    expect(ctx.container.requests).toEqual([])
+    expect(box.submitted).toHaveLength(STUDIO_MAX_ATTEMPTS)
+    expect(ctx.store.retries).toHaveLength(STUDIO_MAX_ATTEMPTS - 1)
+    expect(ctx.store.exhausted).toHaveLength(1)
+    expect(ctx.store.exhausted[0]).toMatchObject({ key, error: 'studio_exhausted' })
+    expect(ctx.store.exhausted[0]!.meta.attempts).toMatchObject([
+      { n: 1, reason: 'gated' },
+      { n: 2, reason: 'failed' },
+      { n: 3, reason: 'absent' },
+    ])
+    expect(ctx.store.renders.get(key)).toMatchObject({
+      status: 'failed',
+      error: 'studio_exhausted',
+    })
+    expect(ctx.rec.transitions).toEqual([
+      expect.objectContaining({
+        itemId: ITEM_ID,
+        from: 'embedded',
+        to: 'failed',
+        error: 'studio_exhausted',
+      }),
+    ])
+    expect(ctx.alerts.map((a) => a.key)).toEqual(['studio_exhausted'])
+  })
+
+  it('waits two minutes between attempts', async () => {
+    const box = new SimBox()
+    box.plan = [failedState(), failedState(), failedState()]
+    const ctx = setup({ studio: box })
+    const { results } = await drive(ctx, first)
+    const retries = results.filter((r) => {
+      const m = (r as { message?: { craftAttempt?: number; deferrals?: number } }).message
+      return r.action === 'defer' && m?.craftAttempt && !m.deferrals
+    })
+    expect(retries.map((r) => (r as { delaySeconds: number }).delaySeconds)).toEqual([120, 120])
+  })
+
+  it('an exhausted item that is already re-rendering keeps its reel: only the row fails', async () => {
+    const store = new FakeStore(makeItem({ status: 'rendered' }))
+    const started = new Date('2026-12-05T10:00:00Z')
+    await seedRunning(store, started)
+    const studio = new FakeStudio()
+    studio.state_ = failedState()
+    const { deps, rec } = setup({ studio, store, now: started.getTime() + 60_000 })
+    expect(await processRenderJob(deps, checkIn(4, { craftAttempt: 3 }), 1)).toEqual({
+      action: 'ack',
+    })
+    expect(store.exhausted).toHaveLength(1)
+    expect(rec.transitions).toEqual([])
+  })
+
+  it('finishes the item on a redelivery after the row was already marked exhausted', async () => {
     const store = new FakeStore()
     const key = await craftKey()
     store.renders.set(key, {
@@ -510,13 +722,28 @@ describe('studio-craft falls back to classic once', () => {
       videoKey: null,
       posterKey: null,
       startedAt: null,
-      error: 'studio_gated',
+      error: 'studio_exhausted',
     })
-    const { deps, rec } = setup({ studio, store })
-    expect(await processRenderJob(deps, checkIn(4), 2)).toEqual(toClassic())
-    expect(studio.calls).toEqual([])
-    expect(store.fallbacks).toEqual([])
-    expect(rec.spends).toEqual([])
+    const { deps, studio, rec } = setup({ store })
+    expect(await processRenderJob(deps, checkIn(4, { craftAttempt: 3 }), 2)).toEqual({
+      action: 'ack',
+    })
+    expect(studio!.calls).toEqual([])
+    expect(rec.transitions).toEqual([
+      expect.objectContaining({ from: 'embedded', to: 'failed', error: 'studio_exhausted' }),
+    ])
+  })
+
+  it('an item without a source the box can take is exhausted at once, still not classic', async () => {
+    const store = new FakeStore(makeItem({ source: null }))
+    const { deps, studio, rec, container } = setup({ store })
+    expect(await processRenderJob(deps, first, 1)).toEqual({ action: 'ack' })
+    expect(studio!.calls).toEqual([])
+    expect(container.requests).toEqual([])
+    expect(store.exhausted[0]!.meta.attempts).toMatchObject([{ n: 1, reason: 'no_source' }])
+    expect(rec.transitions).toEqual([
+      expect.objectContaining({ to: 'failed', error: 'studio_exhausted' }),
+    ])
   })
 
   describe('after the stuck reaper failed the craft row', () => {
@@ -536,81 +763,443 @@ describe('studio-craft falls back to classic once', () => {
       return { ...ctx, key }
     }
 
-    it('a check-in goes classic once: no submit, no new attempt, the box job removed', async () => {
-      const { deps, studio, store, key, rec } = await reaped()
-      expect(await processRenderJob(deps, checkIn(60), 1)).toEqual(toClassic())
+    it('a check-in counts it as a timed out attempt: no submit, the box job removed', async () => {
+      const { deps, studio, store, rec } = await reaped()
+      expect(await processRenderJob(deps, checkIn(60), 1)).toEqual(nextAttempt(2))
       expect(studio!.calls).toEqual(['remove'])
       expect(store.calls).not.toContain('rendering')
-      expect(store.fallbacks).toHaveLength(1)
-      expect(store.fallbacks[0]).toMatchObject({ key, error: 'studio_timeout' })
+      expect(firstRetry(store)).toBe('timeout')
       expect(rec.transitions).toEqual([])
     })
 
-    it('a plain re-enqueue does not take craft again either', async () => {
+    it('a new request on the same row starts a fresh sequence instead', async () => {
       const { deps, studio, store } = await reaped()
-      expect(
-        await processRenderJob(deps, { itemId: ITEM_ID, pipeline: 'studio-craft' }, 1),
-      ).toEqual(toClassic())
-      expect(studio!.calls).toEqual(['remove'])
-      expect(store.calls).not.toContain('rendering')
-    })
-
-    it('a redelivery after that only re-queues the classic job', async () => {
-      const { deps, studio, store } = await reaped()
-      await processRenderJob(deps, checkIn(60), 1)
-      studio!.calls.length = 0
-      expect(await processRenderJob(deps, checkIn(61), 2)).toEqual(toClassic())
-      expect(studio!.calls).toEqual([])
-      expect(store.fallbacks).toHaveLength(1)
-    })
-
-    it('keeps the queue-jump flag on the classic job', async () => {
-      const { deps } = await reaped()
-      expect(await processRenderJob(deps, checkIn(60, { priority: true }), 1)).toEqual(
-        toClassic({ priority: true }),
-      )
+      const result = await processRenderJob(deps, { itemId: ITEM_ID, pipeline: 'studio-craft' }, 1)
+      expect(studio!.calls).toEqual(['submit'])
+      expect(result).toMatchObject({ action: 'defer', message: { accepted: true } })
+      expect(store.restarts[0]!.meta.earlier).toMatchObject([{ n: 1, reason: 'timeout' }])
     })
   })
 
-  it('and the classic job then renders with the unchanged classic request', async () => {
-    const container = new FakeContainer()
-    const { deps, studio, store } = setup({ container })
-    const result = await processRenderJob(deps, { itemId: ITEM_ID, pipeline: 'classic' }, 1)
-    expect(result).toEqual({ action: 'ack' })
-    expect(studio!.calls).toEqual([])
-    expect(container.requests[0]).toMatchObject({ method: 'POST', path: '/render' })
-    expect([...store.renders.keys()]).toEqual([await classicKey()])
-    expect(store.ensured[0]!.pipeline).toBeUndefined()
+  it('a stale transition while failing the item is an ack', async () => {
+    const store = new FakeStore()
+    const started = new Date('2026-12-05T10:00:00Z')
+    await seedRunning(store, started)
+    const studio = new FakeStudio()
+    studio.state_ = failedState()
+    const { deps } = setup({ studio, store, now: started.getTime() + 60_000 })
+    deps.transition = async () => {
+      throw new StaleTransitionError(ITEM_ID, 'embedded')
+    }
+    expect(await processRenderJob(deps, checkIn(4, { craftAttempt: 3 }), 1)).toEqual({
+      action: 'ack',
+    })
+  })
+
+  it('the box refusing the payload is a failed attempt, with the rule named and no spend', async () => {
+    const studio = new FakeStudio()
+    studio.submitError = new RenderJobError(
+      'bad_container_response',
+      'submit: invalid_job (scriptPrompts: studio.plan.task is missing)',
+    )
+    const { deps, store, rec } = setup({ studio })
+    expect(await processRenderJob(deps, first, 1)).toEqual(nextAttempt(2))
+    expect(store.retries[0]!.meta.attempts).toMatchObject([
+      {
+        n: 1,
+        reason: 'failed',
+        reasons: ['submit: invalid_job (scriptPrompts: studio.plan.task is missing)'],
+      },
+    ])
+    expect(rec.spends).toEqual([])
   })
 })
 
-describe('studio-craft waiting for the box', () => {
-  it('defers a busy box without losing the version, and releases the render for the next try', async () => {
-    const studio = new FakeStudio()
-    studio.submitError = new RenderJobError('busy', 'busy')
-    const { deps, store, key } = await (async () => {
-      const ctx = setup({ studio })
-      return { ...ctx, key: await craftKey() }
-    })()
-    const result = await processRenderJob(deps, first, 1)
+describe('an admin render or retry on an item whose craft attempts already failed', () => {
+  async function exhaustedRow(error = 'studio_exhausted') {
+    const store = new FakeStore()
+    const key = await craftKey()
+    store.renders.set(key, {
+      id: 'r1',
+      status: 'failed',
+      videoKey: null,
+      posterKey: null,
+      startedAt: new Date('2026-12-05T09:00:00Z'),
+      error,
+      pipelineMeta: {
+        pipeline: 'studio-craft',
+        attempts: [1, 2, 3].map((n) => ({
+          n,
+          reason: 'gated',
+          reasons: [],
+          at: `2026-12-05T0${n}:00:00.000Z`,
+        })),
+      },
+    })
+    return { store, key }
+  }
+
+  it('Render with version starts a fresh craft attempt, not a classic job', async () => {
+    const { store, key } = await exhaustedRow()
+    const { deps, studio, container } = setup({ store })
+    const result = await processRenderJob(
+      deps,
+      { itemId: ITEM_ID, pipeline: 'studio-craft', priority: true },
+      1,
+    )
+    expect(store.restarts).toHaveLength(1)
+    expect(store.restarts[0]!.key).toBe(key)
+    expect(store.restarts[0]!.meta.earlier).toHaveLength(3)
+    expect(store.restarts[0]!.meta).not.toHaveProperty('attempts')
+    expect(studio!.calls).toEqual(['submit'])
+    expect(studio!.submitted[0]!.jobId).toMatch(/^r[0-9a-f]{40}$/)
     expect(result).toEqual({
       action: 'defer',
       delaySeconds: STUDIO_CHECK_IN_DELAY_SECONDS,
-      message: { itemId: ITEM_ID, deferrals: 1, pipeline: 'studio-craft' },
+      message: {
+        itemId: ITEM_ID,
+        pipeline: 'studio-craft',
+        deferrals: 1,
+        accepted: true,
+        priority: true,
+      },
     })
-    expect(store.renders.get(key)!.status).toBe('queued')
-    expect(store.fallbacks).toEqual([])
+    expect(container.requests).toEqual([])
+    expect(store.renders.get(key)!.status).toBe('rendering')
   })
 
-  it('defers an unreachable box the same way, with the priority delay for a priority job', async () => {
-    const studio = new FakeStudio()
-    studio.submitError = new RenderJobError('container_unreachable', 'down')
-    const { deps } = setup({ studio })
-    expect(await processRenderJob(deps, { ...first, priority: true }, 1)).toEqual({
-      action: 'defer',
-      delaySeconds: PRIORITY_BUSY_RETRY_DELAY_SECONDS,
-      message: { itemId: ITEM_ID, deferrals: 1, pipeline: 'studio-craft', priority: true },
+  it('a plain admin retry (the reconciler sends no version) takes craft again from the setting', async () => {
+    const { store } = await exhaustedRow()
+    const { deps, studio, container } = setup({ store })
+    const result = await processRenderJob(deps, { itemId: ITEM_ID, attempt: 0 }, 1)
+    expect(studio!.calls).toEqual(['submit'])
+    expect(container.requests).toEqual([])
+    expect(result).toMatchObject({ action: 'defer', message: { accepted: true } })
+  })
+
+  it('then gets three more attempts of its own', async () => {
+    const { store } = await exhaustedRow()
+    const box = new SimBox()
+    box.plan = [failedState(), failedState(), failedState()]
+    const ctx = setup({ studio: box, store })
+    const { results, messages } = await drive(ctx, {
+      itemId: ITEM_ID,
+      pipeline: 'studio-craft',
+      priority: true,
     })
+    expect(box.submitted).toHaveLength(3)
+    expect(results.at(-1)).toEqual({ action: 'ack' })
+    expect(messages.some(isClassic)).toBe(false)
+    expect(store.exhausted).toHaveLength(1)
+    expect(store.exhausted[0]!.meta.earlier).toHaveLength(3)
+  })
+
+  it('still waits for the cap before restarting a sequence', async () => {
+    const { store } = await exhaustedRow()
+    store.studioSpent = 1.9
+    const { deps, studio } = setup({ store })
+    const result = await processRenderJob(
+      deps,
+      { itemId: ITEM_ID, pipeline: 'studio-craft', priority: true },
+      1,
+    )
+    expect(result).toMatchObject({ action: 'defer', message: { priority: true } })
+    expect(studio!.calls).toEqual([])
+    expect(store.renders.values().next().value!.status).toBe('queued')
+  })
+})
+
+describe('studio-craft over the daily cap waits for the next UTC day', () => {
+  const overCap = () => {
+    const store = new FakeStore()
+    store.studioSpent = 1.8
+    return store
+  }
+
+  it('re-enqueues the same message with the longest delay a queue allows, and nothing else', async () => {
+    const store = overCap()
+    const { deps, studio, container, rec, alerts } = setup({ store })
+    const result = await processRenderJob(deps, first, 1)
+    expect(result).toEqual({
+      action: 'defer',
+      delaySeconds: QUEUE_MAX_DELAY_SECONDS,
+      message: { itemId: ITEM_ID },
+    })
+    expect(studio!.calls).toEqual([])
+    expect(container.requests).toEqual([])
+    expect(rec.spends).toEqual([])
+    expect(alerts).toEqual([])
+    expect(store.exhausted).toEqual([])
+    expect(store.retries).toEqual([])
+    expect(store.calls.some((c) => c.startsWith('failed:'))).toBe(false)
+  })
+
+  it('keeps the render row queued and records waiting_for_cap on it', async () => {
+    const store = overCap()
+    const { deps } = setup({ store })
+    await processRenderJob(deps, first, 1)
+    const row = store.renders.get(await craftKey())!
+    expect(row.status).toBe('queued')
+    expect(row.pipelineMeta).toMatchObject({ waiting: { reason: 'waiting_for_cap' } })
+    expect(store.waits[0]!.until.getTime()).toBe(T0 + QUEUE_MAX_DELAY_SECONDS * 1000)
+  })
+
+  it('wakes a requested reel at 00:05 UTC and a normal one ten minutes later', async () => {
+    const evening = Date.parse('2026-12-05T20:00:00Z')
+    const priority = setup({ store: overCap(), now: evening })
+    const normal = setup({ store: overCap(), now: evening })
+    expect(await processRenderJob(priority.deps, { ...first, priority: true }, 1)).toEqual({
+      action: 'defer',
+      delaySeconds: 4 * 3600 + 5 * 60,
+      message: { itemId: ITEM_ID, priority: true },
+    })
+    expect(await processRenderJob(normal.deps, first, 1)).toMatchObject({
+      delaySeconds: 4 * 3600 + 15 * 60,
+    })
+  })
+
+  it('chains 12 h hops and submits once the new day has room, without a failure on the way', async () => {
+    const store = overCap()
+    const ctx = setup({ store })
+    const first_ = await processRenderJob(ctx.deps, { ...first, priority: true }, 1)
+    ctx.clock.t += (first_ as { delaySeconds: number }).delaySeconds * 1000
+    const hop = await processRenderJob(ctx.deps, asMessage(first_), 1)
+    expect(hop).toMatchObject({ action: 'defer', delaySeconds: 2 * 3600 + 5 * 60 })
+    ctx.clock.t += (hop as { delaySeconds: number }).delaySeconds * 1000
+    expect(new Date(ctx.clock.t).toISOString()).toBe('2026-12-06T00:05:00.000Z')
+    store.studioSpent = 0
+    const done = await processRenderJob(ctx.deps, asMessage(hop), 1)
+    expect(ctx.studio!.calls).toEqual(['submit'])
+    expect(done).toMatchObject({ action: 'defer', message: { accepted: true, priority: true } })
+    expect(store.calls.some((c) => c.startsWith('failed:'))).toBe(false)
+  })
+
+  it('does not count as a busy deferral or a retry: a hundred hops keep the message as it was', async () => {
+    const store = overCap()
+    const ctx = setup({ store })
+    let message: object = first
+    for (let i = 0; i < 100; i++) {
+      const result = await processRenderJob(ctx.deps, message, 1)
+      expect(result.action).toBe('defer')
+      message = asMessage(result)
+      ctx.clock.t += 1000
+    }
+    expect(message).toEqual({ itemId: ITEM_ID })
+    expect(ctx.studio!.calls).toEqual([])
+  })
+
+  it('judges every later attempt by the cap too, keeping its attempt number', async () => {
+    const store = overCap()
+    const { deps, studio } = setup({ store })
+    const result = await processRenderJob(
+      deps,
+      { itemId: ITEM_ID, pipeline: 'studio-craft', craftAttempt: 2 },
+      1,
+    )
+    expect(result).toMatchObject({
+      action: 'defer',
+      message: { itemId: ITEM_ID, pipeline: 'studio-craft', craftAttempt: 2 },
+    })
+    expect(studio!.calls).toEqual([])
+  })
+
+  it('does not judge the cap for a check-in on a job the box already took', async () => {
+    const store = overCap()
+    store.studioSpent = 1.99
+    const started = new Date('2026-12-05T10:00:00Z')
+    await seedRunning(store, started)
+    const { deps, studio } = setup({ store, now: started.getTime() + 120_000 })
+    const result = await processRenderJob(deps, checkIn(2), 1)
+    expect(result).toMatchObject({ action: 'defer', message: { deferrals: 3 } })
+    expect(studio!.calls).toEqual(['state'])
+  })
+
+  it('still takes the job when the cap has room', async () => {
+    const store = new FakeStore()
+    store.studioSpent = 1.2
+    const { deps, studio } = setup({ store })
+    await processRenderJob(deps, first, 1)
+    expect(studio!.calls).toEqual(['submit'])
+  })
+
+  it('a cap below one reel budget is a configuration wait with an alert, not a wait for tomorrow', async () => {
+    const { deps, studio, alerts } = setup({
+      craft: {
+        settings: async () => ({
+          reelPipeline: 'studio-craft',
+          craftProfileName: 'craft-ds',
+          studioDailySpendCapUsd: 0.5,
+        }),
+      },
+    })
+    const result = await processRenderJob(deps, first, 1)
+    expect(result).toMatchObject({
+      action: 'defer',
+      delaySeconds: STUDIO_CONFIG_RETRY_DELAY_SECONDS,
+    })
+    expect(studio!.calls).toEqual([])
+    expect(alerts[0]).toMatchObject({
+      key: 'studio_config_unusable',
+      fields: { reason: 'cap_below_budget' },
+    })
+  })
+})
+
+describe('studio-craft waiting for the box has no end', () => {
+  it('busy 30 times in a row: still deferring, never failed, never classic', async () => {
+    const box = new SimBox()
+    box.otherJobRunning = true
+    const ctx = setup({ studio: box })
+    const { results, messages } = await drive(ctx, first, 30)
+    expect(results).toHaveLength(30)
+    expect(results.every((r) => r.action === 'defer')).toBe(true)
+    expect(messages.some(isClassic)).toBe(false)
+    expect(messages.at(-1)).toEqual({ itemId: ITEM_ID, deferrals: 30 })
+    expect(box.calls.every((c) => c === 'submit')).toBe(true)
+    expect(ctx.store.exhausted).toEqual([])
+    expect(ctx.store.calls.some((c) => c.startsWith('failed:'))).toBe(false)
+    expect(ctx.rec.spends).toEqual([])
+    expect(ctx.alerts).toEqual([])
+    expect(ctx.store.renders.get(await craftKey())!.status).toBe('queued')
+  })
+
+  it('starts at 45 s (10 s for a requested reel) and backs off to 10 minutes', async () => {
+    const box = new SimBox()
+    box.otherJobRunning = true
+    const ctx = setup({ studio: box })
+    const { results } = await drive(ctx, first, 45)
+    const delays = results.map((r) => (r as { delaySeconds: number }).delaySeconds)
+    expect(delays[0]).toBe(45)
+    expect(delays[19]).toBe(45)
+    expect(delays[20]).toBe(90)
+    expect(delays.every((d) => d <= 600)).toBe(true)
+    const priority = await processRenderJob(ctx.deps, { ...first, priority: true }, 1)
+    expect(priority).toMatchObject({ delaySeconds: 10 })
+  })
+
+  it('goes on past the old deferral cap, in the classic number or any other', async () => {
+    const box = new SimBox()
+    box.otherJobRunning = true
+    const { deps, store } = setup({ studio: box })
+    for (const deferrals of [BUSY_MAX_DEFERRALS, BUSY_MAX_DEFERRALS + 1, 10_000]) {
+      const result = await processRenderJob(deps, { itemId: ITEM_ID, deferrals }, 1)
+      expect(result).toEqual({
+        action: 'defer',
+        delaySeconds: 600,
+        message: { itemId: ITEM_ID, deferrals: deferrals + 1 },
+      })
+    }
+    expect(store.exhausted).toEqual([])
+  })
+
+  it('keeps the render queued with a waiting note, so the reaper and the reconciler leave it', async () => {
+    const box = new SimBox()
+    box.otherJobRunning = true
+    const { deps, store } = setup({ studio: box })
+    await processRenderJob(deps, first, 1)
+    const row = store.renders.get(await craftKey())!
+    expect(row.status).toBe('queued')
+    expect(row.pipelineMeta).toMatchObject({ waiting: { reason: 'box_busy' } })
+  })
+
+  it('submits on the delivery after a busy answer, then the box has the job', async () => {
+    const box = new SimBox()
+    box.otherJobRunning = true
+    const ctx = setup({ studio: box })
+    const one = await processRenderJob(ctx.deps, first, 1)
+    expect(ctx.store.renders.get(await craftKey())!.status).toBe('queued')
+    box.otherJobRunning = false
+    const two = await processRenderJob(ctx.deps, asMessage(one), 1)
+    expect(two).toEqual({
+      action: 'defer',
+      delaySeconds: STUDIO_CHECK_IN_DELAY_SECONDS,
+      message: { itemId: ITEM_ID, pipeline: 'studio-craft', deferrals: 2, accepted: true },
+    })
+    expect(ctx.store.renders.get(await craftKey())!.status).toBe('rendering')
+    expect(box.calls).toEqual(['submit', 'submit'])
+  })
+
+  it('a busy box then a finished job: asks the box only about a job it took', async () => {
+    const box = new SimBox()
+    box.otherJobRunning = true
+    const ctx = setup({ studio: box })
+    const key = await craftKey()
+    const one = await processRenderJob(ctx.deps, first, 1)
+    box.otherJobRunning = false
+    const two = await processRenderJob(ctx.deps, asMessage(one), 1)
+    const three = await processRenderJob(ctx.deps, asMessage(two), 1)
+    expect(three).toMatchObject({ action: 'ack' })
+    expect(box.calls).toEqual([
+      'submit',
+      'submit',
+      'state',
+      'download:video',
+      'download:poster',
+      'remove',
+    ])
+    expect(ctx.store.renders.get(key)!.status).toBe('done')
+    expect(ctx.container.requests).toEqual([])
+  })
+
+  it('an unreachable box before acceptance defers without the accepted mark and submits again', async () => {
+    const box = new SimBox()
+    box.unreachable = true
+    const ctx = setup({ studio: box })
+    const one = await processRenderJob(ctx.deps, first, 1)
+    expect(asMessage(one)).not.toHaveProperty('accepted')
+    expect(asMessage(one)).toMatchObject({ unreachableSince: T0 })
+    expect(ctx.store.renders.get(await craftKey())!.pipelineMeta).toMatchObject({
+      waiting: { reason: 'box_unreachable' },
+    })
+    box.unreachable = false
+    const two = await processRenderJob(ctx.deps, asMessage(one), 1)
+    expect(box.calls).toEqual(['submit', 'submit'])
+    expect(two).toMatchObject({ message: { deferrals: 2, accepted: true } })
+    expect(asMessage(two)).not.toHaveProperty('unreachableSince')
+  })
+
+  it('unreachable for under two hours defers quietly, past two hours it alerts and still defers', async () => {
+    const box = new SimBox()
+    box.unreachable = true
+    const ctx = setup({ studio: box })
+    const quiet = await processRenderJob(
+      ctx.deps,
+      {
+        itemId: ITEM_ID,
+        deferrals: 5,
+        unreachableSince: T0 - STUDIO_UNREACHABLE_ALERT_MS + 60_000,
+      },
+      1,
+    )
+    expect(quiet.action).toBe('defer')
+    expect(ctx.alerts).toEqual([])
+
+    const loud = await processRenderJob(
+      ctx.deps,
+      { itemId: ITEM_ID, deferrals: 5, unreachableSince: T0 - STUDIO_UNREACHABLE_ALERT_MS - 1 },
+      1,
+    )
+    expect(loud).toMatchObject({
+      action: 'defer',
+      message: { deferrals: 6, unreachableSince: T0 - STUDIO_UNREACHABLE_ALERT_MS - 1 },
+    })
+    expect(ctx.alerts).toHaveLength(1)
+    expect(ctx.alerts[0]).toMatchObject({ key: 'studio_unreachable' })
+    expect(JSON.stringify(ctx.alerts)).not.toContain(PROMPT_SENTINEL)
+    expect(ctx.container.requests).toEqual([])
+    expect(ctx.store.exhausted).toEqual([])
+  })
+
+  it('a busy answer means the box is reachable again and clears the unreachable clock', async () => {
+    const box = new SimBox()
+    box.otherJobRunning = true
+    const { deps } = setup({ studio: box })
+    const result = await processRenderJob(
+      deps,
+      { itemId: ITEM_ID, deferrals: 5, unreachableSince: T0 - 3 * STUDIO_UNREACHABLE_ALERT_MS },
+      1,
+    )
+    expect(asMessage(result)).not.toHaveProperty('unreachableSince')
   })
 
   it('defers an unreachable box during a check-in and keeps the render running', async () => {
@@ -621,180 +1210,28 @@ describe('studio-craft waiting for the box', () => {
     const key = await seedRunning(store, started)
     const { deps } = setup({ studio, store, now: started.getTime() + 120_000 })
     const result = await processRenderJob(deps, checkIn(2), 1)
-    expect(result).toMatchObject({ action: 'defer', message: { deferrals: 3 } })
+    expect(result).toMatchObject({ action: 'defer', message: { deferrals: 3, accepted: true } })
     expect(store.renders.get(key)!.status).toBe('rendering')
   })
 
-  it.each([
-    ['busy', 'busy_timeout'],
-    ['container_unreachable', 'unreachable_timeout'],
-  ] as const)(
-    'gives up on a %s box after the deferral cap and goes classic',
-    async (code, reason) => {
-      const studio = new FakeStudio()
-      studio.submitError = new RenderJobError(code, 'x')
-      const { deps, store } = setup({ studio })
-      const result = await processRenderJob(deps, deferred(BUSY_MAX_DEFERRALS), 1)
-      expect(result).toEqual(toClassic())
-      expect(store.fallbacks[0]).toMatchObject({ error: `studio_${reason}` })
-    },
-  )
-
-  it('submits on the delivery after a busy answer when the cap still has room, resolving the profile then', async () => {
-    const store = new FakeStore()
-    store.studioSpent = 1.2
-    const { deps, studio } = setup({ store })
-    const result = await processRenderJob(deps, deferred(2), 1)
-    expect(studio!.calls).toEqual(['submit'])
-    expect(result).toMatchObject({
-      action: 'defer',
-      message: { deferrals: 3, pipeline: 'studio-craft', accepted: true },
-    })
-  })
-
-  it('judges the cap again at submit for a job a busy box deferred, and goes classic over it', async () => {
-    const store = new FakeStore()
-    store.studioSpent = 1.9
-    const { deps, studio } = setup({ store })
-    expect(await processRenderJob(deps, deferred(2), 1)).toEqual(toClassic())
-    expect(studio!.calls).toEqual([])
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_spend_cap' })
-  })
-
-  it('does not judge the cap for a check-in on a job the box already took', async () => {
-    const store = new FakeStore()
-    store.studioSpent = 1.99
-    const started = new Date('2026-12-05T10:00:00Z')
-    await seedRunning(store, started)
-    const { deps, studio } = setup({ store, now: started.getTime() + 120_000 })
-    const result = await processRenderJob(deps, checkIn(2), 1)
-    expect(result).toMatchObject({ action: 'defer', message: { deferrals: 3 } })
-    expect(studio!.calls).toEqual(['state'])
-    expect(store.fallbacks).toEqual([])
-  })
-
-  it('goes classic when the profile stopped resolving between a busy answer and the submit', async () => {
-    const { deps, studio, store } = setup({ resolved: missingModel() })
-    expect(await processRenderJob(deps, deferred(2), 1)).toEqual(toClassic())
-    expect(studio!.calls).toEqual([])
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_profile_unresolved' })
-  })
-
-  it('falls back at once when the box refuses the payload', async () => {
-    const studio = new FakeStudio()
-    studio.submitError = new RenderJobError('bad_container_response', 'rejected')
-    const { deps, store } = setup({ studio })
-    expect(await processRenderJob(deps, first, 1)).toEqual(toClassic())
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_failed' })
-  })
-})
-
-class SimBox extends FakeStudio {
-  jobs = new Map<string, 'running' | 'done'>()
-  constructor(public otherJobRunning: boolean) {
-    super()
-  }
-  async submit(job: StudioJob) {
-    this.calls.push('submit')
-    if (this.jobs.has(job.jobId)) return { state: 'running' as const }
-    if (this.otherJobRunning) throw new RenderJobError('busy', 'busy')
-    this.jobs.set(job.jobId, 'running')
-    this.submitted.push(job)
-    return { state: 'running' as const }
-  }
-  async state(jobId = '') {
-    this.calls.push('state')
-    const known = this.jobs.get(jobId)
-    if (!known) return { state: 'absent' as const }
-    if (known === 'running') return { state: 'running' as const }
-    return doneState()
-  }
-}
-
-describe('studio-craft canary: a busy box is not an accepted job', () => {
-  it('429 twice, then accepted, then done: never asks the box about a job it did not take', async () => {
-    const box = new SimBox(true)
-    const { deps, store, container } = setup({ studio: box })
-    const key = await craftKey()
-
-    const one = await processRenderJob(deps, first, 1)
-    expect(one).toEqual({
-      action: 'defer',
-      delaySeconds: STUDIO_CHECK_IN_DELAY_SECONDS,
-      message: { itemId: ITEM_ID, deferrals: 1, pipeline: 'studio-craft' },
-    })
-    expect(store.renders.get(key)!.status).toBe('queued')
-
-    const two = await processRenderJob(deps, (one as { message: object }).message, 1)
-    expect(two).toMatchObject({ action: 'defer', message: { deferrals: 2 } })
-    expect((two as { message: object }).message).not.toHaveProperty('accepted')
-    expect(box.calls).toEqual(['submit', 'submit'])
-
-    box.otherJobRunning = false
-    const three = await processRenderJob(deps, (two as { message: object }).message, 1)
-    expect(three).toEqual({
-      action: 'defer',
-      delaySeconds: STUDIO_CHECK_IN_DELAY_SECONDS,
-      message: { itemId: ITEM_ID, deferrals: 3, pipeline: 'studio-craft', accepted: true },
-    })
-    expect(box.calls).toEqual(['submit', 'submit', 'submit'])
-    expect(store.renders.get(key)!.status).toBe('rendering')
-
-    const four = await processRenderJob(deps, (three as { message: object }).message, 1)
-    expect(four).toMatchObject({ action: 'defer', message: { deferrals: 4, accepted: true } })
-    expect(box.calls.slice(3)).toEqual(['state'])
-
-    box.jobs.set(box.submitted[0]!.jobId, 'done')
-    expect(await processRenderJob(deps, (four as { message: object }).message, 1)).toEqual({
-      action: 'ack',
-    })
-    expect(store.renders.get(key)!.status).toBe('done')
-    expect(store.fallbacks).toEqual([])
-    expect(container.requests).toEqual([])
-  })
-
-  it('429 then a delivery: submits again with the gates, and absent never becomes a fallback', async () => {
-    const box = new SimBox(true)
-    const { deps, store } = setup({ studio: box })
-    const one = await processRenderJob(deps, first, 1)
-    const again = await processRenderJob(deps, (one as { message: object }).message, 1)
-    expect(again).toMatchObject({ action: 'defer', message: { deferrals: 2 } })
-    expect(box.calls).not.toContain('state')
-    expect(store.fallbacks).toEqual([])
-    expect(store.calls.filter((c) => c === 'studio_spent').length).toBeGreaterThanOrEqual(2)
+  it('a job the box accepted that it later forgets is a failed attempt (absent), not a wait', async () => {
+    const box = new SimBox()
+    const ctx = setup({ studio: box })
+    const accepted = await processRenderJob(ctx.deps, first, 1)
+    box.jobs.clear()
+    expect(await processRenderJob(ctx.deps, asMessage(accepted), 1)).toEqual(nextAttempt(2))
+    expect(firstRetry(ctx.store)).toBe('absent')
   })
 
   it('a row left rendering by a crash before the box answered is submitted again, not checked', async () => {
-    const box = new SimBox(false)
+    const box = new SimBox()
     const store = new FakeStore()
     await seedRunning(store, new Date('2026-12-05T10:00:00Z'))
     const { deps } = setup({ studio: box, store, now: Date.parse('2026-12-05T10:01:00Z') })
     const result = await processRenderJob(deps, deferred(3), 1)
     expect(box.calls).toEqual(['submit'])
     expect(result).toMatchObject({ action: 'defer', message: { deferrals: 4, accepted: true } })
-    expect(store.fallbacks).toEqual([])
-  })
-
-  it('an unreachable box before acceptance defers without the accepted mark and submits again', async () => {
-    const studio = new FakeStudio()
-    studio.submitError = new RenderJobError('container_unreachable', 'down')
-    const { deps, store } = setup({ studio })
-    const one = await processRenderJob(deps, first, 1)
-    expect((one as { message: object }).message).not.toHaveProperty('accepted')
-    studio.submitError = null
-    const two = await processRenderJob(deps, (one as { message: object }).message, 1)
-    expect(studio.calls).toEqual(['submit', 'submit'])
-    expect(two).toMatchObject({ message: { deferrals: 2, accepted: true } })
-    expect(store.fallbacks).toEqual([])
-  })
-
-  it('still goes classic with reason busy_timeout after the deferral cap, never absent', async () => {
-    const box = new SimBox(true)
-    const { deps, store } = setup({ studio: box })
-    expect(await processRenderJob(deps, deferred(BUSY_MAX_DEFERRALS), 1)).toEqual(toClassic())
-    expect(store.fallbacks).toHaveLength(1)
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_busy_timeout' })
-    expect(box.calls).toEqual(['submit'])
+    expect(store.exhausted).toEqual([])
   })
 
   it('keeps the accepted mark when a download hiccup defers a finished job', async () => {
@@ -810,108 +1247,156 @@ describe('studio-craft canary: a busy box is not an accepted job', () => {
       message: { deferrals: 6, accepted: true },
     })
   })
+})
 
-  it('a job the box accepted that it later forgets still falls back as absent', async () => {
-    const box = new SimBox(false)
-    const { deps, store } = setup({ studio: box })
-    const accepted = await processRenderJob(deps, first, 1)
-    box.jobs.clear()
-    expect(await processRenderJob(deps, (accepted as { message: object }).message, 1)).toEqual(
-      toClassic(),
-    )
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_absent' })
+describe('studio-craft that cannot start waits and alerts, never classic', () => {
+  it('STUDIO_BOX_URL unset: waits ten minutes with an alert, and the classic box stays unused', async () => {
+    const { deps, container, store, alerts } = setup({ studio: null })
+    expect(await processRenderJob(deps, first, 1)).toEqual({
+      action: 'defer',
+      delaySeconds: STUDIO_CONFIG_RETRY_DELAY_SECONDS,
+      message: { itemId: ITEM_ID },
+    })
+    expect(container.requests).toEqual([])
+    expect(alerts).toEqual([
+      expect.objectContaining({
+        key: 'studio_config_unusable',
+        fields: { reason: 'studio_unconfigured' },
+      }),
+    ])
+    expect(store.renders.get(await craftKey())!.pipelineMeta).toMatchObject({
+      waiting: { reason: 'studio_unconfigured' },
+    })
+  })
+
+  it('profile not resolving: waits with the core reason, before anything is submitted', async () => {
+    const { deps, studio, container, alerts } = setup({ resolved: missingModel() })
+    expect(await processRenderJob(deps, first, 1)).toMatchObject({
+      action: 'defer',
+      delaySeconds: STUDIO_CONFIG_RETRY_DELAY_SECONDS,
+    })
+    expect(studio!.calls).toEqual([])
+    expect(container.requests).toEqual([])
+    expect(alerts[0]).toMatchObject({
+      key: 'studio_config_unusable',
+      fields: { reason: 'profile_unresolved:model_missing' },
+    })
+  })
+
+  it('a prompt the box would refuse: waits with the missing name, nothing submitted', async () => {
+    const resolved = makeResolved()
+    delete resolved.scriptPrompts['studio.plan.task']
+    const { deps, studio, container, alerts } = setup({ resolved })
+    expect(await processRenderJob(deps, first, 1)).toMatchObject({
+      action: 'defer',
+      delaySeconds: STUDIO_CONFIG_RETRY_DELAY_SECONDS,
+    })
+    expect(studio!.calls).toEqual([])
+    expect(container.requests).toEqual([])
+    expect(alerts[0]!.fields).toEqual({ reason: 'prompt_missing:studio.plan.task' })
+  })
+
+  it('names an author slot the profile does not pin', async () => {
+    const resolved = makeResolved()
+    delete resolved.prompts.planFeedbackNotJson
+    const { deps, alerts } = setup({ resolved })
+    await processRenderJob(deps, first, 1)
+    expect(alerts[0]!.fields).toEqual({ reason: 'prompt_missing:planFeedbackNotJson' })
+  })
+
+  it('the profile stopping to resolve between a busy answer and the submit is a wait too', async () => {
+    const { deps, studio, store } = setup({ resolved: missingModel() })
+    expect(await processRenderJob(deps, deferred(2), 1)).toMatchObject({
+      action: 'defer',
+      message: { itemId: ITEM_ID, pipeline: 'studio-craft', deferrals: 2 },
+    })
+    expect(studio!.calls).toEqual([])
+    expect(store.exhausted).toEqual([])
+  })
+
+  it('a craft message with no studio wiring at all waits as well', async () => {
+    const { deps, container } = setup()
+    deps.craft = undefined
+    const result = await processRenderJob(deps, { itemId: ITEM_ID, pipeline: 'studio-craft' }, 1)
+    expect(result).toMatchObject({
+      action: 'defer',
+      delaySeconds: STUDIO_CONFIG_RETRY_DELAY_SECONDS,
+    })
+    expect(container.requests).toEqual([])
+  })
+
+  it('goes on once the configuration is back', async () => {
+    const ctx = setup({ resolved: missingModel() })
+    const one = await processRenderJob(ctx.deps, first, 1)
+    ctx.deps.craft = craftDeps(ctx.studio)
+    await processRenderJob(ctx.deps, asMessage(one), 1)
+    expect(ctx.studio!.calls).toEqual(['submit'])
   })
 })
 
 describe('which version renders', () => {
-  it('goes classic when the daily cap would be exceeded: $1.80 spent plus a $0.80 budget', async () => {
+  const classicSetting = {
+    settings: async () => ({
+      reelPipeline: 'classic' as const,
+      craftProfileName: 'craft-ds',
+      studioDailySpendCapUsd: 2,
+    }),
+  }
+
+  it('new items take craft when reel_pipeline is studio-craft, whatever the spend', async () => {
     const store = new FakeStore()
     store.studioSpent = 1.8
-    const { deps, studio, container } = setup({ store })
+    const { deps, container } = setup({ store })
+    await processRenderJob(deps, first, 1)
+    expect(container.requests).toEqual([])
+    expect([...store.renders.keys()]).toEqual([await craftKey()])
+  })
+
+  it('stays classic when the setting is classic, and never asks the studio box (rollback)', async () => {
+    const { deps, studio, container, store } = setup({ craft: classicSetting })
     expect(await processRenderJob(deps, first, 1)).toEqual({ action: 'ack' })
+    expect(studio!.calls).toEqual([])
+    expect(container.requests[0]).toMatchObject({ method: 'POST', path: '/render' })
+    expect([...store.renders.keys()]).toEqual([await classicKey()])
+    expect(store.ensured[0]!.pipeline).toBeUndefined()
+  })
+
+  it('classic by rollback needs no studio configuration at all', async () => {
+    const { deps, container } = setup({ studio: null, craft: classicSetting })
+    expect(await processRenderJob(deps, first, 1)).toEqual({ action: 'ack' })
+    expect(container.requests[0]).toMatchObject({ path: '/render' })
+  })
+
+  it('an admin picking classic gets classic, even with the setting on craft', async () => {
+    const { deps, studio, container, store } = setup()
+    await processRenderJob(deps, { itemId: ITEM_ID, pipeline: 'classic', priority: true }, 1)
     expect(studio!.calls).toEqual([])
     expect(container.requests[0]).toMatchObject({ path: '/render' })
     expect([...store.renders.keys()]).toEqual([await classicKey()])
-    const meta = store.renders.get(await classicKey())?.done
-    expect(meta?.pipelineMeta).toEqual({ fellBackFrom: 'studio-craft', reason: 'spend_cap' })
   })
 
-  it('still takes craft when the cap has room', async () => {
+  it('an old classic reel stays classic: its re-render never goes to craft', async () => {
     const store = new FakeStore()
-    store.studioSpent = 1.2
-    const { deps, studio } = setup({ store })
+    store.latest = { pipeline: null }
+    const { deps, studio, container } = setup({ store })
+    await processRenderJob(deps, first, 1)
+    expect(studio!.calls).toEqual([])
+    expect(container.requests[0]).toMatchObject({ path: '/render' })
+    expect(store.calls).toContain('latest_render')
+  })
+
+  it('a craft reel stays craft even when the setting went back to classic', async () => {
+    const store = new FakeStore()
+    store.latest = { pipeline: 'studio-craft' }
+    const { deps, studio } = setup({ store, craft: classicSetting })
     await processRenderJob(deps, first, 1)
     expect(studio!.calls).toEqual(['submit'])
   })
 
-  it('goes classic when STUDIO_BOX_URL is unset', async () => {
-    const { deps, container, store } = setup({ studio: null })
-    expect(await processRenderJob(deps, first, 1)).toEqual({ action: 'ack' })
-    expect(container.requests[0]).toMatchObject({ path: '/render' })
-    expect(store.renders.get(await classicKey())?.done?.pipelineMeta).toEqual({
-      fellBackFrom: 'studio-craft',
-      reason: 'studio_unconfigured',
-    })
-  })
-
-  it('goes classic when the profile does not resolve, before any render row exists', async () => {
-    const { deps, studio, store, container } = setup({ resolved: missingModel() })
-    expect(await processRenderJob(deps, first, 1)).toEqual({ action: 'ack' })
-    expect(studio!.calls).toEqual([])
-    expect(container.requests).toHaveLength(5)
-    expect(store.renders.get(await classicKey())?.done?.pipelineMeta).toEqual({
-      fellBackFrom: 'studio-craft',
-      reason: 'profile_unresolved:model_missing',
-    })
-  })
-
-  it('stays classic by default and never asks the studio box', async () => {
-    const { deps, studio, container } = setup({
-      craft: {
-        settings: async () => ({
-          reelPipeline: 'classic',
-          craftProfileName: 'craft-ds',
-          studioDailySpendCapUsd: 2,
-        }),
-      },
-    })
-    await processRenderJob(deps, first, 1)
-    expect(studio!.calls).toEqual([])
-    expect(container.requests[0]).toMatchObject({ path: '/render' })
-  })
-
-  it('lets the message beat the setting, and the latest done render beat the setting', async () => {
-    const classicByMessage = setup()
-    await processRenderJob(classicByMessage.deps, { itemId: ITEM_ID, pipeline: 'classic' }, 1)
-    expect(classicByMessage.studio!.calls).toEqual([])
-
-    const store = new FakeStore()
-    store.latest = { pipeline: null }
-    const classicByHistory = setup({ store })
-    await processRenderJob(classicByHistory.deps, first, 1)
-    expect(classicByHistory.studio!.calls).toEqual([])
-    expect(store.calls).toContain('latest_render')
-
-    const craftStore = new FakeStore()
-    craftStore.latest = { pipeline: 'studio-craft' }
-    const craftByHistory = setup({
-      store: craftStore,
-      craft: {
-        settings: async () => ({
-          reelPipeline: 'classic',
-          craftProfileName: 'craft-ds',
-          studioDailySpendCapUsd: 2,
-        }),
-      },
-    })
-    await processRenderJob(craftByHistory.deps, first, 1)
-    expect(craftByHistory.studio!.calls).toEqual(['submit'])
-  })
-
-  it('treats craft messages as classic when no studio deps are wired', async () => {
+  it('treats unpinned messages as classic when no studio deps are wired', async () => {
     const { deps, container } = setup()
     deps.craft = undefined
-    await processRenderJob(deps, { itemId: ITEM_ID, pipeline: 'studio-craft' }, 1)
+    await processRenderJob(deps, first, 1)
     expect(container.requests[0]).toMatchObject({ path: '/render' })
   })
 
@@ -921,6 +1406,16 @@ describe('which version renders', () => {
       action: 'ack',
     })
     expect(studio!.calls).toEqual([])
+  })
+
+  it('a waiting unpinned job follows the rollback switch when it is flipped to classic', async () => {
+    const store = new FakeStore()
+    store.studioSpent = 1.8
+    const ctx = setup({ store })
+    const waiting = await processRenderJob(ctx.deps, first, 1)
+    ctx.deps.craft = craftDeps(ctx.studio, classicSetting)
+    expect(await processRenderJob(ctx.deps, asMessage(waiting), 1)).toEqual({ action: 'ack' })
+    expect(ctx.container.requests[0]).toMatchObject({ path: '/render' })
   })
 })
 
@@ -945,65 +1440,15 @@ describe('studio-craft logging', () => {
     expect(submit.lines.join('\n')).toContain('craft-ds@1')
     expect(submit.lines.join('\n')).not.toContain(PROMPT_SENTINEL)
   })
-})
 
-describe('studio-craft with a prompt the box would refuse', () => {
-  const lacking = () => {
-    const resolved = makeResolved()
-    delete resolved.scriptPrompts['studio.plan.task']
-    return resolved
-  }
-
-  it('goes classic with the missing name before any craft render row or submit', async () => {
-    const { deps, studio, store, container } = setup({ resolved: lacking() })
-    expect(await processRenderJob(deps, first, 1)).toEqual({ action: 'ack' })
-    expect(studio!.calls).toEqual([])
-    expect(container.requests).toHaveLength(5)
-    expect(store.renders.get(await classicKey())?.done?.pipelineMeta).toEqual({
-      fellBackFrom: 'studio-craft',
-      reason: 'prompt_missing:studio.plan.task',
-    })
-    expect(store.ensured.every((e) => e.pipeline === undefined)).toBe(true)
-  })
-
-  it('goes classic at submit time too, for a job a busy box deferred', async () => {
-    const { deps, studio, store, rec } = setup({ resolved: lacking() })
-    store.studioSpent = 0
-    const result = await processRenderJob(deps, deferred(2), 1)
-    expect(result).toEqual(toClassic())
-    expect(studio!.calls).toEqual([])
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_prompt_missing' })
-    expect(store.fallbacks[0]!.meta).toMatchObject({
-      fallback: { reason: 'prompt_missing', reasons: ['prompt_missing:studio.plan.task'] },
-    })
-    expect(rec.spends).toEqual([])
-  })
-
-  it('names an author slot the profile does not pin', async () => {
-    const resolved = makeResolved()
-    delete resolved.prompts.planFeedbackNotJson
-    const { deps, store } = setup({ resolved })
+  it('logs the wait for the cap and the exhaustion with ids and reasons only', async () => {
+    const { log, lines } = recordingLog()
+    const store = new FakeStore()
+    store.studioSpent = 1.8
+    const { deps } = setup({ store, log })
     await processRenderJob(deps, first, 1)
-    expect(store.renders.get(await classicKey())?.done?.pipelineMeta).toMatchObject({
-      reason: 'prompt_missing:planFeedbackNotJson',
-    })
-  })
-
-  it('turns the box refusing the payload into a fallback that names the rule', async () => {
-    const studio = new FakeStudio()
-    studio.submitError = new RenderJobError(
-      'bad_container_response',
-      'submit: invalid_job (scriptPrompts: studio.plan.task is missing)',
-    )
-    const { deps, store } = setup({ studio })
-    expect(await processRenderJob(deps, first, 1)).toEqual(toClassic())
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_failed' })
-    expect(store.fallbacks[0]!.meta).toMatchObject({
-      fallback: {
-        reason: 'failed',
-        reasons: ['submit: invalid_job (scriptPrompts: studio.plan.task is missing)'],
-      },
-    })
+    expect(lines.join('\n')).toContain('waiting_for_cap')
+    expect(lines.join('\n')).not.toContain(PROMPT_SENTINEL)
   })
 })
 
@@ -1045,20 +1490,20 @@ describe('studio-craft spend of an attempt the box never reported', () => {
     expect(rec.spends[0]!.meta!.reason).toBe('timeout')
   })
 
-  it('books it when the box stays unreachable after the job was submitted', async () => {
+  it('books it when the box stays unreachable past the limit after the job was submitted', async () => {
     const studio = new FakeStudio()
     studio.stateError = new RenderJobError('container_unreachable', 'down')
-    const { deps, rec, store, key } = await running({ studio })
-    expect(await processRenderJob(deps, checkIn(BUSY_MAX_DEFERRALS), 1)).toEqual(toClassic())
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_unreachable_timeout' })
+    const { deps, rec, store, key } = await running({ studio, now: STUDIO_TIME_LIMIT_MS + 1000 })
+    expect(await processRenderJob(deps, checkIn(60), 1)).toEqual(nextAttempt(2))
+    expect(firstRetry(store)).toBe('timeout')
     expect(rec.spends).toHaveLength(1)
     expect(rec.spends[0]).toMatchObject(estimate(key))
   })
 
   it('books it when the box lost the job or failed it without a report', async () => {
-    for (const state of [{ state: 'absent' }, { state: 'failed', reasons: ['budget'] }]) {
+    for (const state of [absentState(), failedState()]) {
       const studio = new FakeStudio()
-      studio.state_ = state as never
+      studio.state_ = state
       const { deps, rec } = await running({ studio })
       await processRenderJob(deps, checkIn(4), 1)
       expect(rec.spends).toHaveLength(1)
@@ -1074,7 +1519,7 @@ describe('studio-craft spend of an attempt the box never reported', () => {
 
   it('books nothing when the box did report: its own rows stand', async () => {
     const studio = new FakeStudio()
-    studio.state_ = { state: 'gated', reasons: ['claims-match-facts'], report: makeReport() }
+    studio.state_ = gatedState()
     const { deps, rec } = await running({ studio })
     await processRenderJob(deps, checkIn(4), 1)
     expect(rec.spends).toHaveLength(3)
@@ -1096,13 +1541,13 @@ describe('studio-craft spend of an attempt the box never reported', () => {
     }
   })
 
-  it('still falls back when the profile can no longer be read to price the attempt', async () => {
+  it('still starts the next attempt when the profile can no longer be read to price this one', async () => {
     const { deps, rec, store } = await running({
       now: STUDIO_TIME_LIMIT_MS + 1000,
       resolved: missingModel(),
     })
-    expect(await processRenderJob(deps, checkIn(60), 1)).toEqual(toClassic())
-    expect(store.fallbacks[0]).toMatchObject({ error: 'studio_timeout' })
+    expect(await processRenderJob(deps, checkIn(60), 1)).toEqual(nextAttempt(2))
+    expect(firstRetry(store)).toBe('timeout')
     expect(rec.spends).toEqual([])
   })
 })

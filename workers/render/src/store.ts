@@ -51,6 +51,8 @@ export type RenderRow = {
   /** Set by markRendering; craft check-ins leave it alone, so it is when the job went to the box. */
   startedAt?: Date | null
   error?: string | null
+  /** Craft attempts and waits; null for classic rows. */
+  pipelineMeta?: unknown
 }
 
 /** Newest done render of an item; a null pipeline is a classic render. */
@@ -89,9 +91,17 @@ export interface RenderStore {
   latestDoneRender(itemId: string): Promise<LatestRender | null>
   /** Estimated studio-craft LLM spend since 00:00 UTC, from the spend rows the worker wrote. */
   studioSpentTodayUsd(): Promise<number>
-  /** A craft attempt that did not ship: failed, with the reasons for the classic fallback. */
-  markFallback(renderKey: string, error: string, meta: Record<string, unknown>): Promise<void>
+  /** The last craft attempt failed: the row stays failed, with every attempt in its meta. */
+  markExhausted(renderKey: string, error: string, meta: Record<string, unknown>): Promise<void>
+  /** A craft attempt failed and another follows: back to queued, the history kept in the meta. */
+  markAttemptRetry(renderKey: string, meta: Record<string, unknown>): Promise<void>
+  /** A failed craft row starts a fresh sequence of attempts: queued, no error, attempts zero. */
+  restartRender(renderKey: string, meta: Record<string, unknown>): Promise<void>
+  /** A craft job that cannot start yet: queued, with why and until when, so nothing reaps it. */
+  markWaiting(renderKey: string, waiting: RenderWaiting): Promise<void>
 }
+
+export type RenderWaiting = { reason: string; until: Date }
 
 export type StuckRender = { renderId: string; itemId: string }
 export type ExpiredRender = {
@@ -120,7 +130,7 @@ export interface MaintenanceStore {
   expiredRenders(cutoff: Date, limit: number): Promise<ExpiredRender[]>
   clearRenderKeys(ids: readonly string[]): Promise<void>
   renderCountsSince(since: Date): Promise<{ total: number; failed: number }>
-  /** Craft renders that ended, plus classic ones the router sent away from craft, since `since`. */
+  /** Craft renders touched since `since`: attempt history lives in their meta. */
   craftAttemptsSince(since: Date): Promise<CraftAttemptRow[]>
   deadLetteredSince(since: Date): Promise<number>
   renderedForUpgrade(limit: number): Promise<UpgradeCandidate[]>
@@ -215,7 +225,7 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
         .execute()
       const row = await db
         .selectFrom('render')
-        .select(['id', 'status', 'video_key', 'poster_key', 'started_at', 'error'])
+        .select(['id', 'status', 'video_key', 'poster_key', 'started_at', 'error', 'pipeline_meta'])
         .where('render_key', '=', renderKey)
         .executeTakeFirstOrThrow()
       log.debug({ itemId, renderKey, renderStatus: row.status }, 'render row ensured')
@@ -226,6 +236,7 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
         posterKey: row.poster_key,
         startedAt: row.started_at ? new Date(row.started_at) : null,
         error: row.error,
+        pipelineMeta: row.pipeline_meta,
       }
     },
 
@@ -267,7 +278,7 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
         .execute()
     },
 
-    async markFallback(renderKey, error, meta) {
+    async markExhausted(renderKey, error, meta) {
       await db
         .updateTable('render')
         .set({
@@ -278,6 +289,51 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
         })
         .where('render_key', '=', renderKey)
         .where('status', '!=', 'done')
+        .execute()
+    },
+
+    async markAttemptRetry(renderKey, meta) {
+      await db
+        .updateTable('render')
+        .set({
+          status: 'queued',
+          error: null,
+          pipeline_meta: JSON.stringify(meta),
+          finished_at: sql`now()`,
+        })
+        .where('render_key', '=', renderKey)
+        .where('status', '!=', 'done')
+        .execute()
+    },
+
+    async restartRender(renderKey, meta) {
+      await db
+        .updateTable('render')
+        .set({
+          status: 'queued',
+          error: null,
+          attempts: 0,
+          started_at: null,
+          finished_at: null,
+          pipeline_meta: JSON.stringify(meta),
+        })
+        .where('render_key', '=', renderKey)
+        .where('status', '!=', 'done')
+        .execute()
+    },
+
+    async markWaiting(renderKey, waiting) {
+      const patch = JSON.stringify({
+        waiting: { reason: waiting.reason, until: waiting.until.toISOString() },
+      })
+      await db
+        .updateTable('render')
+        .set({
+          status: 'queued',
+          pipeline_meta: sql`coalesce(pipeline_meta, '{}'::jsonb) || ${patch}::jsonb`,
+        })
+        .where('render_key', '=', renderKey)
+        .where('status', 'in', ['queued', 'rendering'])
         .execute()
     },
 
@@ -446,20 +502,18 @@ export function createMaintenanceStore(db: Database, log: Logger): MaintenanceSt
     async craftAttemptsSince(since) {
       const rows = await db
         .selectFrom('render')
-        .select(['status', 'error', 'pipeline', 'pipeline_meta'])
-        .where('status', 'in', ['done', 'failed'])
-        .where('finished_at', '>=', since)
-        .where(
-          sql<boolean>`(pipeline = 'studio-craft' or pipeline_meta ->> 'fellBackFrom' = 'studio-craft')`,
-        )
-        .orderBy('finished_at', 'desc')
+        .select(['status', 'error', 'pipeline', 'pipeline_meta', 'finished_at'])
+        .where('pipeline', '=', 'studio-craft')
+        .where(sql<boolean>`coalesce(finished_at, started_at, created_at) >= ${since}`)
+        .orderBy('created_at', 'desc')
         .limit(CRAFT_ATTEMPT_ROW_LIMIT)
         .execute()
       return rows.map((r) => ({
-        status: r.status === 'done' ? 'done' : 'failed',
+        status: r.status,
         error: r.error,
         pipeline: r.pipeline,
         meta: r.pipeline_meta,
+        finishedAt: r.finished_at ? new Date(r.finished_at) : null,
       }))
     },
 
@@ -469,6 +523,7 @@ export function createMaintenanceStore(db: Database, log: Logger): MaintenanceSt
         .select(sql<string>`count(*)`.as('n'))
         .where('status', '=', 'failed')
         .where('error', '!=', 'stuck_timeout')
+        .where(sql<boolean>`left(coalesce(error, ''), 7) <> 'studio_'`)
         .where('attempts', '>', MAX_RETRIES)
         .where('finished_at', '>=', since)
         .executeTakeFirstOrThrow()

@@ -1,5 +1,6 @@
 import {
   CraftProfileError,
+  ItemStatus,
   REEL_PIPELINES,
   REEL_PIPELINE_IDS,
   SETTINGS,
@@ -13,6 +14,8 @@ import {
   resolveCraftProfile,
   setLlmModelEnabled,
   setSetting,
+  StaleTransitionError,
+  transitionItem,
   type Database,
   type Logger,
   type ModelPrice,
@@ -21,6 +24,7 @@ import {
 } from '@reelset/core'
 import { z } from 'zod'
 import type { RenderPipelineView, RenderVersionOption } from '@/lib/admin/drawer-types'
+import { RENDER_RETRY_STAGE } from '@/lib/admin/retry'
 import { parseSettingInput, settingFields } from '@/lib/admin/settings-form'
 import type { CommandResult } from '@/server/admin/commands'
 import type { RenderQueue } from '@/server/admin/render-queue'
@@ -36,6 +40,8 @@ export type CraftSettingName = (typeof CRAFT_SETTING_NAMES)[number]
 export const STUDIO_DAILY_CAP_MAX_USD = 100
 
 export const RENDERABLE_STATUSES = ['embedded', 'voiced', 'rendered'] as const
+// A failed item can be rendered again when it failed at the render stage (it has a render row).
+export const RERENDERABLE_FAILED_STATUS = 'failed'
 
 const profileNameSchema = SETTINGS.craftProfileName.schema
 const versionSchema = z.number().int().min(1)
@@ -192,7 +198,7 @@ export async function setModelEnabled(
   l.warn({ profiles: users }, 'disabled a model used by active profiles')
   return {
     ok: true,
-    message: `${id.data} disabled; ${users.join(', ')} cannot resolve, so craft renders fall back to classic until it is enabled`,
+    message: `${id.data} disabled; ${users.join(', ')} cannot resolve, so craft reels wait (nothing renders as classic) until it is enabled`,
   }
 }
 
@@ -208,6 +214,55 @@ async function activeProfilesUsing(db: Database, modelId: string): Promise<strin
       return Object.values(roles ?? {}).some((r) => r?.model === modelId)
     })
     .map((row) => `${row.name}@${row.version}`)
+}
+
+/**
+ * Moves an item that failed at the render stage back to embedded and marks it as queued, so the
+ * explicit message sent next is the only one that renders it (the reconciler skips queued items).
+ */
+async function reopenFailedItem(
+  db: Database,
+  itemId: string,
+  pipeline: ReelPipelineId,
+  log: Logger,
+): Promise<CommandResult | null> {
+  const render = await db
+    .selectFrom('render')
+    .select('id')
+    .where('item_id', '=', itemId)
+    .limit(1)
+    .executeTakeFirst()
+  if (!render) {
+    return {
+      ok: false,
+      message: 'Item failed before it reached rendering; retry it from its stage',
+    }
+  }
+  try {
+    await db.transaction().execute(async (trx) => {
+      await transitionItem(
+        trx,
+        {
+          itemId,
+          from: ItemStatus.failed,
+          to: RENDER_RETRY_STAGE,
+          meta: { adminRender: true, pipeline },
+        },
+        log,
+      )
+      await trx
+        .updateTable('item')
+        .set({ queued_at: new Date(), attempts: 0 })
+        .where('id', '=', itemId)
+        .execute()
+    })
+  } catch (err) {
+    if (err instanceof StaleTransitionError) {
+      return { ok: false, message: 'Item is no longer in failed status' }
+    }
+    throw err
+  }
+  return null
 }
 
 export async function renderWithVersion(
@@ -227,7 +282,8 @@ export async function renderWithVersion(
     .where('id', '=', input.itemId)
     .executeTakeFirst()
   if (!item) return { ok: false, message: 'Item not found' }
-  if (!(RENDERABLE_STATUSES as readonly string[]).includes(item.status)) {
+  const failed = item.status === RERENDERABLE_FAILED_STATUS
+  if (!failed && !(RENDERABLE_STATUSES as readonly string[]).includes(item.status)) {
     return {
       ok: false,
       message: `Item is ${item.status}; only ${RENDERABLE_STATUSES.join(', ')} items can be rendered`,
@@ -245,14 +301,34 @@ export async function renderWithVersion(
   if (!enqueue) {
     return { ok: false, message: 'Render queue is not configured (RENDER_JOBS binding)' }
   }
+  if (failed) {
+    const refused = await reopenFailedItem(db, input.itemId, id, l)
+    if (refused) return refused
+  }
   try {
     await enqueue({ itemId: input.itemId, pipeline: id, priority: true })
   } catch (err) {
     l.error(errorFields(err), 'render enqueue failed')
+    if (failed) {
+      await db
+        .updateTable('item')
+        .set({ queued_at: null })
+        .where('id', '=', input.itemId)
+        .where('status', '=', ItemStatus.embedded)
+        .execute()
+      return {
+        ok: false,
+        message:
+          'Could not reach the render queue; the item is back in embedded and the reconciler will queue it',
+      }
+    }
     return { ok: false, message: 'Could not reach the render queue' }
   }
-  l.info('render queued by admin')
-  return { ok: true, message: `Queued a ${REEL_PIPELINES[id].label} render` }
+  l.info({ reopened: failed }, 'render queued by admin')
+  return {
+    ok: true,
+    message: `Queued a ${REEL_PIPELINES[id].label} render${failed ? '; the failed item moved back to embedded' : ''}`,
+  }
 }
 
 export function renderVersionOptions(): RenderVersionOption[] {
@@ -344,6 +420,12 @@ export async function craftOverview(db: Database, log: Logger): Promise<CraftOve
 }
 
 const text = z.string().transform((v) => v.slice(0, 300))
+const attemptSchema = z.object({
+  n: z.number().int().min(1),
+  reason: text,
+  reasons: z.array(text).catch([]).default([]),
+})
+
 const metaSchema = z.object({
   profile: z.string().max(130).nullable().catch(null),
   promptSet: z
@@ -355,6 +437,20 @@ const metaSchema = z.object({
   costUsd: z.number().min(0).nullable().catch(null),
   fallback: z
     .object({ reason: text, reasons: z.array(text).catch([]).default([]) })
+    .nullable()
+    .catch(null),
+  attempts: z
+    .array(z.unknown())
+    .catch([])
+    .default([])
+    .transform((list) =>
+      list.flatMap((entry) => {
+        const parsed = attemptSchema.safeParse(entry)
+        return parsed.success ? [parsed.data] : []
+      }),
+    ),
+  waiting: z
+    .object({ reason: text, until: z.string().max(40) })
     .nullable()
     .catch(null),
   fellBackFrom: z.string().max(60).nullable().catch(null),
@@ -398,6 +494,8 @@ export function toRenderPipelineView(pipeline: string | null, meta: unknown): Re
     kitVersion: parsed.kitVersion ?? null,
     totalUsd: parsed.costUsd ?? null,
     fellBack: fellBack(parsed),
+    attempts: parsed.attempts,
+    waiting: parsed.waiting,
     fallbacks: parsed.fallbacks,
     gateReasons: parsed.gateReasons,
     warnings: parsed.warnings,

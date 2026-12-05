@@ -1,11 +1,11 @@
 import type { AlertInput, Logger } from '@reelset/core'
 import {
+  STUDIO_ATTEMPT_FAILURE_RATE_THRESHOLD,
+  STUDIO_ATTEMPT_MIN_ATTEMPTS,
+  STUDIO_ATTEMPT_WINDOW_MS,
   STUDIO_FAILURE_MIN_ATTEMPTS,
   STUDIO_FAILURE_RATE_THRESHOLD,
   STUDIO_FAILURE_WINDOW_MS,
-  STUDIO_FALLBACK_MIN_ATTEMPTS,
-  STUDIO_FALLBACK_RATE_THRESHOLD,
-  STUDIO_FALLBACK_WINDOW_MS,
 } from './constants'
 import { CRAFT_PIPELINE } from './craft'
 
@@ -26,88 +26,107 @@ export function studioCapExceeded(input: {
   return input.spentTodayUsd + studioJobEstimateUsd(input.perReelUsd) > input.capUsd
 }
 
-export const FALLBACK_BUCKETS = ['gate', 'honesty', 'cap', 'size', 'timeout', 'other'] as const
-export type FallbackBucket = (typeof FALLBACK_BUCKETS)[number]
+export const ATTEMPT_BUCKETS = ['gate', 'honesty', 'size', 'timeout', 'crashed', 'other'] as const
+export type AttemptBucket = (typeof ATTEMPT_BUCKETS)[number]
 
-/** A craft render row, or a classic one that the router sent there instead of craft. */
+/** A craft render row; failed attempts of an item still being retried live in its meta. */
 export type CraftAttemptRow = {
-  status: 'done' | 'failed'
+  status: 'queued' | 'rendering' | 'done' | 'failed'
   error: string | null
   pipeline: string | null
   meta: unknown
+  finishedAt: Date | null
 }
 
-const TIMEOUT_REASONS = new Set(['timeout', 'busy_timeout', 'unreachable_timeout'])
-// The studio broke or vanished. A gate, cap or size refusal is the system working, and a busy
-// box that never freed up is a capacity matter, so none of those count as failures.
-const FAILURE_REASONS = new Set([
-  'failed',
-  'absent',
-  'bad_report',
-  'timeout',
-  'unreachable_timeout',
-])
+// The studio broke or vanished. A gate or size refusal is the system working.
+const BROKEN_REASONS = new Set(['failed', 'absent', 'bad_report', 'timeout', 'stuck'])
+const CRASHED_REASONS = new Set(['failed', 'absent', 'bad_report'])
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
-export function fallbackBucket(reason: string, reasons: readonly string[] = []): FallbackBucket {
+export function attemptBucket(reason: string, reasons: readonly string[] = []): AttemptBucket {
   if (reason === 'gated') {
     const honestyOnly = reasons.length > 0 && reasons.every((r) => r.includes(':honesty:'))
     return honestyOnly ? 'honesty' : 'gate'
   }
-  if (reason === 'spend_cap') return 'cap'
   if (reason === 'too_large') return 'size'
-  if (TIMEOUT_REASONS.has(reason)) return 'timeout'
+  if (reason === 'timeout') return 'timeout'
+  if (CRASHED_REASONS.has(reason)) return 'crashed'
   return 'other'
 }
 
-export type AttemptClass =
-  { shipped: true; failure: false } | { shipped: false; failure: boolean; bucket: FallbackBucket }
+export type CraftAttempt = {
+  shipped: boolean
+  reason: string | null
+  reasons: string[]
+  at: Date | null
+}
 
-export function classifyAttempt(row: CraftAttemptRow): AttemptClass {
-  const meta = isRecord(row.meta) ? row.meta : {}
-  if (row.pipeline !== CRAFT_PIPELINE) {
-    const reason = typeof meta.reason === 'string' ? meta.reason : ''
-    return { shipped: false, failure: false, bucket: fallbackBucket(reason) }
-  }
-  if (row.status === 'done') return { shipped: true, failure: false }
+function recordedAttempts(list: unknown): CraftAttempt[] {
+  if (!Array.isArray(list)) return []
+  return list.flatMap((entry): CraftAttempt[] => {
+    if (!isRecord(entry) || typeof entry.reason !== 'string') return []
+    const at = typeof entry.at === 'string' ? new Date(entry.at) : null
+    const reasons = Array.isArray(entry.reasons)
+      ? entry.reasons.filter((r): r is string => typeof r === 'string')
+      : []
+    return [
+      { shipped: false, reason: entry.reason, reasons, at: at && !Number.isNaN(+at) ? at : null },
+    ]
+  })
+}
 
-  const fallback = isRecord(meta.fallback) ? meta.fallback : null
-  const fromError = row.error?.startsWith('studio_') ? row.error.slice('studio_'.length) : null
-  const reason = typeof fallback?.reason === 'string' ? fallback.reason : fromError
-  if (reason === null) return { shipped: false, failure: true, bucket: 'other' }
-  const reasons = Array.isArray(fallback?.reasons)
-    ? fallback.reasons.filter((r): r is string => typeof r === 'string')
-    : []
-  return {
-    shipped: false,
-    failure: FAILURE_REASONS.has(reason),
-    bucket: fallbackBucket(reason, reasons),
+/** Every craft attempt that happened since `since`, whether its row is done, failed or still retrying. */
+export function craftAttemptsOf(rows: readonly CraftAttemptRow[], since: Date): CraftAttempt[] {
+  const out: CraftAttempt[] = []
+  for (const row of rows) {
+    if (row.pipeline !== CRAFT_PIPELINE) continue
+    const meta = isRecord(row.meta) ? row.meta : {}
+    const recorded = [...recordedAttempts(meta.earlier), ...recordedAttempts(meta.attempts)]
+    const inWindow = (a: CraftAttempt) => (a.at ?? row.finishedAt ?? since) >= since
+    out.push(...recorded.filter(inWindow))
+    if (row.status === 'done') {
+      if (row.finishedAt && row.finishedAt >= since) {
+        out.push({ shipped: true, reason: null, reasons: [], at: row.finishedAt })
+      }
+      continue
+    }
+    if (row.status !== 'failed' || recorded.length > 0) continue
+    // A row from before attempts were recorded, or one the stuck reaper failed.
+    const fallback = isRecord(meta.fallback) ? meta.fallback : null
+    const fromError = row.error?.startsWith('studio_') ? row.error.slice('studio_'.length) : null
+    const reason = typeof fallback?.reason === 'string' ? fallback.reason : (fromError ?? 'stuck')
+    if (!row.finishedAt || row.finishedAt < since) continue
+    const reasons = Array.isArray(fallback?.reasons)
+      ? fallback.reasons.filter((r): r is string => typeof r === 'string')
+      : []
+    out.push({ shipped: false, reason, reasons, at: row.finishedAt })
   }
+  return out
 }
 
 export type AttemptSummary = {
   attempts: number
+  /** Attempts that did not ship, for any reason. */
   failures: number
-  fallbacks: number
-  buckets: Record<FallbackBucket, number>
+  /** The ones where the studio itself broke or vanished. */
+  broke: number
+  buckets: Record<AttemptBucket, number>
 }
 
-export function summarizeAttempts(rows: readonly CraftAttemptRow[]): AttemptSummary {
+export function summarizeAttempts(attempts: readonly CraftAttempt[]): AttemptSummary {
   const summary: AttemptSummary = {
-    attempts: rows.length,
+    attempts: attempts.length,
     failures: 0,
-    fallbacks: 0,
-    buckets: { gate: 0, honesty: 0, cap: 0, size: 0, timeout: 0, other: 0 },
+    broke: 0,
+    buckets: { gate: 0, honesty: 0, size: 0, timeout: 0, crashed: 0, other: 0 },
   }
-  for (const row of rows) {
-    const verdict = classifyAttempt(row)
-    if (verdict.failure) summary.failures += 1
-    if (!verdict.shipped) {
-      summary.fallbacks += 1
-      summary.buckets[verdict.bucket] += 1
-    }
+  for (const attempt of attempts) {
+    if (attempt.shipped || attempt.reason === null) continue
+    summary.failures += 1
+    if (BROKEN_REASONS.has(attempt.reason)) summary.broke += 1
+    summary.buckets[attemptBucket(attempt.reason, attempt.reasons)] += 1
   }
   return summary
 }
@@ -125,32 +144,34 @@ export async function checkStudioAlerts(deps: StudioAlertDeps): Promise<void> {
   const now = deps.now ?? new Date()
   const log = deps.log.child({ pipeline: CRAFT_PIPELINE })
 
-  const hour = summarizeAttempts(await read(new Date(now.getTime() - STUDIO_FAILURE_WINDOW_MS)))
+  const hourSince = new Date(now.getTime() - STUDIO_FAILURE_WINDOW_MS)
+  const hour = summarizeAttempts(craftAttemptsOf(await read(hourSince), hourSince))
   if (
     hour.attempts >= STUDIO_FAILURE_MIN_ATTEMPTS &&
-    hour.failures / hour.attempts > STUDIO_FAILURE_RATE_THRESHOLD
+    hour.broke / hour.attempts > STUDIO_FAILURE_RATE_THRESHOLD
   ) {
-    log.error({ attempts: hour.attempts, failed: hour.failures }, 'studio failure rate high')
+    log.error({ attempts: hour.attempts, failed: hour.broke }, 'studio failure rate high')
     await deps.alert({
       key: 'studio_failure_rate_high',
       message: 'More than 20% of craft attempts failed in the last hour',
-      fields: { attempts: hour.attempts, failed: hour.failures },
+      fields: { attempts: hour.attempts, failed: hour.broke },
     })
   }
 
-  const day = summarizeAttempts(await read(new Date(now.getTime() - STUDIO_FALLBACK_WINDOW_MS)))
+  const daySince = new Date(now.getTime() - STUDIO_ATTEMPT_WINDOW_MS)
+  const day = summarizeAttempts(craftAttemptsOf(await read(daySince), daySince))
   if (
-    day.attempts >= STUDIO_FALLBACK_MIN_ATTEMPTS &&
-    day.fallbacks / day.attempts > STUDIO_FALLBACK_RATE_THRESHOLD
+    day.attempts >= STUDIO_ATTEMPT_MIN_ATTEMPTS &&
+    day.failures / day.attempts > STUDIO_ATTEMPT_FAILURE_RATE_THRESHOLD
   ) {
     log.error(
-      { attempts: day.attempts, fallbacks: day.fallbacks, ...day.buckets },
-      'studio fallback rate high',
+      { attempts: day.attempts, failed: day.failures, ...day.buckets },
+      'studio attempt failure rate high',
     )
     await deps.alert({
-      key: 'studio_fallback_rate_high',
-      message: 'More than 30% of craft attempts ended as classic reels in the last 24 hours',
-      fields: { attempts: day.attempts, fallbacks: day.fallbacks, ...day.buckets },
+      key: 'studio_attempt_failure_rate_high',
+      message: 'More than 30% of craft attempts in the last 24 hours did not produce a reel',
+      fields: { attempts: day.attempts, failed: day.failures, ...day.buckets },
     })
   }
 }

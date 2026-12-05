@@ -8,6 +8,7 @@ import {
   reelScriptSchema,
   renderKey as computeRenderKey,
   type DirectorMeta,
+  type AlertInput,
   type DirectorPayload,
   reelPipelineSchema,
   type ItemStatus,
@@ -34,25 +35,38 @@ import {
   PRIORITY_BUSY_RETRY_DELAY_SECONDS,
   PRIORITY_YIELD_DELAY_SECONDS,
   PRIORITY_YIELD_MAX_AGE_MS,
+  STUDIO_ATTEMPT_RETRY_DELAY_SECONDS,
   STUDIO_CHECK_IN_DELAY_SECONDS,
+  STUDIO_CONFIG_RETRY_DELAY_SECONDS,
+  STUDIO_MAX_ATTEMPTS,
   STUDIO_TIME_LIMIT_MS,
+  STUDIO_UNREACHABLE_ALERT_MS,
   TEMPLATE_VERSION,
 } from './constants'
 import {
+  CRAFT_ATTEMPT_REASONS,
   CRAFT_PIPELINE,
+  attemptsOf,
   buildStudioJob,
   craftCredits,
   craftEstimateSpendRow,
   craftSpendRows,
   missingPrompt,
   pipelineMeta,
+  type CraftAttemptReason,
+  type CraftAttemptRecord,
   type CraftDeps,
-  type CraftFallbackReason,
+  type CraftSettings,
   type StudioReport,
   type StudioState,
 } from './craft'
-import { studioCapExceeded } from './alerts'
-import { isCheckIn, pipelineFor, requestedPipeline, type PipelineDecision } from './pipeline'
+import {
+  capWaitSeconds,
+  craftGate,
+  isFreshCraftMessage,
+  requestedPipeline,
+  studioWaitDelaySeconds,
+} from './pipeline'
 import { putStreamed } from './stream'
 import { RenderJobError, isBusyCode } from './errors'
 import {
@@ -70,7 +84,7 @@ import {
   type Narration,
 } from './tts'
 import type { BrollPick } from './pexels'
-import { containerJobId, posterKeyFor, thumbKeyFor, videoKeyFor } from './keys'
+import { containerJobId, craftJobId, posterKeyFor, thumbKeyFor, videoKeyFor } from './keys'
 import {
   classifyFailure,
   collectImageUrls,
@@ -98,6 +112,10 @@ export const jobMessageSchema = z.object({
   pipeline: reelPipelineSchema.optional(),
   /** Craft only: the studio box took the job (202 or 409). Without it a delivery submits, never checks. */
   accepted: z.boolean().optional(),
+  /** Craft only: which attempt of the item this is; absent means the first. */
+  craftAttempt: z.number().int().min(1).max(20).optional(),
+  /** Craft only: when the studio box first stopped answering in this wait, in epoch milliseconds. */
+  unreachableSince: z.number().int().positive().optional(),
 })
 export type JobMessage = z.infer<typeof jobMessageSchema>
 
@@ -123,8 +141,10 @@ export type ConsumerDeps = {
   broll?: (script: ReelScript, item: ItemForRender) => Promise<BrollPick[]>
   /** Director config for the box, or null when switched off; a failure renders without it. */
   director?: () => Promise<DirectorPayload | null>
-  /** The studio-craft engine; without it every job is classic. */
+  /** The studio-craft engine; without it only classic jobs run. */
   craft?: CraftDeps
+  /** Raises an alert; a failure to do so never fails a job. */
+  alert?: (input: AlertInput) => Promise<unknown>
   log: Logger
   now?: () => number
 }
@@ -210,6 +230,8 @@ function deferredMessage(
     ...(pipeline ? { pipeline } : {}),
     ...(accepted ? { accepted: true } : {}),
     ...(message.priority ? { priority: true } : {}),
+    ...(message.craftAttempt ? { craftAttempt: message.craftAttempt } : {}),
+    ...(message.unreachableSince ? { unreachableSince: message.unreachableSince } : {}),
   }
 }
 
@@ -221,10 +243,17 @@ function busyDeferral(
 ): DeferResult | null {
   if (!(err instanceof RenderJobError) || !isBusyCode(err.code)) return null
   const deferrals = (message.deferrals ?? 0) + 1
-  if (deferrals > BUSY_MAX_DEFERRALS) return null
+  const craft = progress.pipeline === CRAFT_PIPELINE
+  // A classic box that stays busy for hours gives up; a craft job never ends as classic, so it waits on.
+  if (!craft && deferrals > BUSY_MAX_DEFERRALS) return null
+  const priority = message.priority === true
   return {
     action: 'defer',
-    delaySeconds: message.priority ? PRIORITY_BUSY_RETRY_DELAY_SECONDS : BUSY_RETRY_DELAY_SECONDS,
+    delaySeconds: craft
+      ? studioWaitDelaySeconds(deferrals, priority)
+      : priority
+        ? PRIORITY_BUSY_RETRY_DELAY_SECONDS
+        : BUSY_RETRY_DELAY_SECONDS,
     message: deferredMessage(message, progress, deferrals, message.accepted === true),
   }
 }
@@ -251,35 +280,28 @@ async function runJob(
   if (!script.success) throw new RenderJobError('script_invalid', 'item script failed validation')
 
   const routed = await routePipeline(deps, item, message, log)
-  const { decision } = routed
-  progress.pipeline = decision.pipeline
-  const craft = decision.pipeline === CRAFT_PIPELINE
+  progress.pipeline = routed.pipeline
+  const craft = routed.pipeline === CRAFT_PIPELINE
   const key = await computeRenderKey({
     itemId: item.id,
     contentHash: item.contentHash,
     promptVersion: item.promptVersion,
     templateVersion: TEMPLATE_VERSION,
     voice: deps.voice,
-    ...(craft ? { pipeline: decision.pipeline } : {}),
+    ...(craft ? { pipeline: routed.pipeline } : {}),
   })
   progress.renderKey = key
   const rlog = log.child({
     renderKey: key,
     jobId: containerJobId(key),
-    pipeline: decision.pipeline,
-    ...(craft && routed.resolved
-      ? { profile: `${routed.resolved.name}@${routed.resolved.version}` }
-      : {}),
+    pipeline: routed.pipeline,
   })
-  if (decision.fellBackFrom) {
-    rlog.warn({ reason: decision.reason, from: decision.fellBackFrom }, 'craft reel not possible')
-  }
 
   const existing = await deps.store.ensureRender(
     item.id,
     key,
     Number(TEMPLATE_VERSION),
-    craft ? decision.pipeline : undefined,
+    craft ? routed.pipeline : undefined,
   )
   const action = decideRenderAction(item.status, existing)
   rlog.info({ action: action.kind, renderStatus: existing.status }, 'render decision')
@@ -302,6 +324,8 @@ async function runJob(
           ...(message.deferrals ? { deferrals: message.deferrals } : {}),
           ...(message.pipeline ? { pipeline: message.pipeline } : {}),
           ...(message.accepted ? { accepted: true } : {}),
+          ...(message.craftAttempt ? { craftAttempt: message.craftAttempt } : {}),
+          ...(message.unreachableSince ? { unreachableSince: message.unreachableSince } : {}),
         },
       }
     }
@@ -309,18 +333,8 @@ async function runJob(
 
   if (craft) {
     return runCraft(
-      {
-        deps,
-        item,
-        progress,
-        log: rlog,
-        message,
-        key,
-        existing,
-        deliveryAttempts,
-        resolved: routed.resolved,
-      },
-      routed.resolved,
+      { deps, item, progress, log: rlog, message, key, existing, deliveryAttempts },
+      routed.settings,
       script.data,
     )
   }
@@ -328,17 +342,7 @@ async function runJob(
   await deps.store.markRendering(key, !checkIn)
   const prepared = await narrate(deps, script.data, key, rlog)
   const { narration, script: renderScript } = prepared
-  const metadata = await renderAndUpload(
-    deps,
-    item,
-    renderScript,
-    key,
-    narration,
-    rlog,
-    decision.fellBackFrom
-      ? { pipelineMeta: { fellBackFrom: decision.fellBackFrom, reason: decision.reason } }
-      : undefined,
-  )
+  const metadata = await renderAndUpload(deps, item, renderScript, key, narration, rlog)
   const provider = narrationProvider(prepared, metadata)
   logNarrationProvider(deps, provider, rlog)
   await recordSpend(deps, metadata, key, narration, provider, rlog)
@@ -356,11 +360,11 @@ async function runJob(
   return { action: 'ack' }
 }
 
-type Routed = { decision: PipelineDecision; resolved: ResolvedCraftProfile | null }
+type Routed = { pipeline: ReelPipelineId; settings: CraftSettings | null }
 
 /**
- * Which version renders this item. The profile is resolved here, before the render key exists,
- * so a missing model or prompt sends the item to classic instead of failing mid-job.
+ * Which version renders this item: the message, the item's latest done render, then the
+ * reel_pipeline setting. Old reels keep their version; only a new item follows the setting.
  */
 async function routePipeline(
   deps: ConsumerDeps,
@@ -369,56 +373,12 @@ async function routePipeline(
   log: Logger,
 ): Promise<Routed> {
   const craft = deps.craft
-  if (!craft) {
-    const wantsCraft = message.pipeline === CRAFT_PIPELINE
-    return {
-      decision: wantsCraft
-        ? { pipeline: 'classic', reason: 'studio_unconfigured', fellBackFrom: CRAFT_PIPELINE }
-        : { pipeline: 'classic', reason: 'message' },
-      resolved: null,
-    }
-  }
+  if (!craft) return { pipeline: message.pipeline ?? 'classic', settings: null }
   const settings = await craft.settings()
   const latest = message.pipeline ? null : await deps.store.latestDoneRender(item.id)
   const asked = requestedPipeline(message, latest, settings)
-  const configured = craft.client !== null
-  let resolved: ResolvedCraftProfile | null = null
-  let profileError: string | null = null
-  let spentToday = 0
-  if (asked.pipeline === CRAFT_PIPELINE && configured && !isCheckIn(message)) {
-    try {
-      resolved = await craft.resolveProfile(settings.craftProfileName)
-    } catch (err) {
-      profileError = err instanceof CraftProfileError ? err.reason : 'resolve_failed'
-      log.warn(
-        { profile: settings.craftProfileName, reason: profileError },
-        'craft profile unusable',
-      )
-    }
-    if (resolved) spentToday = await deps.store.studioSpentTodayUsd()
-  }
-  const decision = pipelineFor(
-    message,
-    item,
-    latest,
-    {
-      ...settings,
-      studioConfigured: configured,
-      perReelUsd: resolved?.profile.budget.perReelUsd ?? null,
-      profileError,
-      promptMissing: resolved ? missingPrompt(resolved) : null,
-    },
-    spentToday,
-  )
-  log.info(
-    {
-      pipeline: decision.pipeline,
-      reason: decision.reason,
-      ...(decision.fellBackFrom ? { from: decision.fellBackFrom, spentToday } : {}),
-    },
-    'pipeline chosen',
-  )
-  return { decision, resolved: decision.pipeline === CRAFT_PIPELINE ? resolved : null }
+  log.info({ pipeline: asked.pipeline, reason: asked.reason }, 'pipeline chosen')
+  return { pipeline: asked.pipeline, settings }
 }
 
 type Prepared = { narration: Narration | null; script: ReelScript; provider: RemoteProvider | null }
@@ -698,8 +658,6 @@ function assertLength(contentLength: number | null, expected: number | null): vo
 }
 
 type CraftRun = {
-  /** Set when this delivery resolved the profile; check-ins on a submitted job leave it null. */
-  resolved?: ResolvedCraftProfile | null
   deps: ConsumerDeps
   item: ItemForRender
   progress: Progress
@@ -710,97 +668,212 @@ type CraftRun = {
   deliveryAttempts: number
 }
 
-const FALLBACK_STATE_REASON: Record<'gated' | 'failed' | 'absent', CraftFallbackReason> = {
-  gated: 'gated',
-  failed: 'failed',
-  absent: 'absent',
+type AttemptHistory = { attempts: CraftAttemptRecord[]; earlier: CraftAttemptRecord[] }
+
+type CraftCtx = CraftRun & {
+  /** Which craft attempt of the item this delivery belongs to, from 1. */
+  n: number
+  jobId: string
+  history: AttemptHistory
+  submitted: boolean
+}
+
+const EARLIER_LIMIT = 30
+
+const clock = (deps: ConsumerDeps) => deps.now?.() ?? Date.now()
+
+function historyOf(meta: unknown): AttemptHistory {
+  return { attempts: attemptsOf(meta), earlier: attemptsOf(meta, 'earlier') }
+}
+
+/** Attempts of a sequence that ended, for the row to keep when a new sequence starts. */
+function archivedHistory(existing: RenderRow, now: number): AttemptHistory {
+  const { attempts, earlier } = historyOf(existing.pipelineMeta)
+  const named = existing.error?.replace(/^studio_/, '')
+  const reason = existing.error === 'stuck_timeout' ? 'timeout' : named
+  const unrecorded: CraftAttemptRecord[] =
+    attempts.length === 0 && CRAFT_ATTEMPT_REASONS.some((r) => r === reason)
+      ? [
+          {
+            n: 1,
+            reason: reason as CraftAttemptReason,
+            reasons: [],
+            at: new Date(now).toISOString(),
+          },
+        ]
+      : []
+  return { attempts: [], earlier: [...earlier, ...attempts, ...unrecorded].slice(-EARLIER_LIMIT) }
+}
+
+const historyMeta = (history: AttemptHistory) =>
+  pipelineMeta(undefined, { attempts: history.attempts, earlier: history.earlier })
+
+/** The next message of a craft job, as the queue should deliver it. */
+function craftMessage(
+  run: CraftCtx,
+  patch: { deferrals?: number; accepted?: boolean; unreachableSince?: number | null } = {},
+): JobMessage {
+  const { message } = run
+  const deferrals = patch.deferrals ?? message.deferrals ?? 0
+  const accepted = patch.accepted ?? message.accepted === true
+  const since =
+    patch.unreachableSince === undefined ? message.unreachableSince : patch.unreachableSince
+  // A job on the box, or past its first attempt, is pinned to craft; the others keep following the setting.
+  const pinned = accepted || run.n > 1 || message.pipeline !== undefined
+  return {
+    itemId: message.itemId,
+    ...(pinned ? { pipeline: CRAFT_PIPELINE } : {}),
+    ...(run.n > 1 ? { craftAttempt: run.n } : {}),
+    ...(deferrals > 0 ? { deferrals } : {}),
+    ...(accepted ? { accepted: true } : {}),
+    ...(message.priority ? { priority: true } : {}),
+    ...(since ? { unreachableSince: since } : {}),
+  }
 }
 
 /**
  * One delivery of a studio-craft job. The first one hands the job to the studio box and
  * defers; every later one only asks how it is doing. The queue is never blocked: running,
- * busy and unreachable all defer, and anything that cannot ship becomes a classic job.
+ * busy and unreachable all defer. A craft job never ends as classic: an attempt that fails
+ * starts the next, and after the last one the item is failed.
  */
 async function runCraft(
-  run: CraftRun,
-  resolved: ResolvedCraftProfile | null,
+  base: CraftRun,
+  settings: CraftSettings | null,
   script: ReelScript,
 ): Promise<JobResult> {
-  const { deps, item, progress, log, message, key, existing } = run
+  const { deps, item, message, key, log } = base
+  const n = message.craftAttempt ?? 1
+  const ctx: CraftCtx = {
+    ...base,
+    n,
+    jobId: craftJobId(key, n),
+    history: historyOf(base.existing.pipelineMeta),
+    submitted: message.accepted === true,
+  }
+
+  if (base.existing.status === 'failed') {
+    if (isFreshCraftMessage(message)) {
+      // A new request on a row whose attempts ended: admin retry or "Render with version".
+      ctx.history = archivedHistory(base.existing, clock(deps))
+      await deps.store.restartRender(key, historyMeta(ctx.history))
+      ctx.existing = { ...base.existing, status: 'queued', error: null, startedAt: null }
+      log.info({ previous: base.existing.error }, 'craft render restarted by a new request')
+    } else if (base.existing.error === 'studio_exhausted') {
+      log.warn('craft attempts were already used up, finishing the item')
+      await failExhaustedItem(ctx)
+      return { action: 'ack' }
+    } else {
+      // The stuck reaper ran before this check-in: the attempt is over, so it is closed like a timeout.
+      log.warn({ error: base.existing.error }, 'craft attempt was already failed')
+      const reason = base.existing.error === 'stuck_timeout' ? 'timeout' : 'failed'
+      return attemptFailed(ctx, reason, undefined, ctx.submitted)
+    }
+  }
+
+  if (!item.source) {
+    log.warn('item has no source the studio box can take')
+    return attemptFailed(ctx, 'no_source', undefined, false, [], true)
+  }
+  if (ctx.submitted) return checkOnCraft(ctx)
+  return submitCraft(ctx, settings, script)
+}
+
+async function checkOnCraft(ctx: CraftCtx): Promise<JobResult> {
+  const { deps, log, message, existing } = ctx
   const client = deps.craft?.client
-  if (!client || !item.source)
-    throw new RenderJobError('invalid_input', 'craft job without a studio')
-  const jobId = containerJobId(key)
-  // Only the box's 202/409 makes a job one it can be asked about; row status says nothing of it.
-  const submitted = message.accepted === true
-
-  if (existing.status === 'failed' && existing.error === 'stuck_timeout') {
-    // The reaper ran before this check-in: the attempt is over, so it is closed like a timeout.
-    log.warn('craft attempt was reaped as stuck, falling back to classic')
-    return craftFallback(run, 'timeout', undefined, true)
+  if (!client) return configWait(ctx, 'studio_unconfigured')
+  ctx.progress.holdRender = true
+  const startedAt = existing.startedAt?.getTime()
+  const expired = startedAt !== undefined && clock(deps) - startedAt > STUDIO_TIME_LIMIT_MS
+  let state: StudioState
+  try {
+    state = await client.state(ctx.jobId)
+  } catch (err) {
+    if (expired) return attemptFailed(ctx, 'timeout', undefined, true)
+    return craftWait(ctx, err, true)
   }
-  if (existing.status === 'failed' && existing.error?.startsWith('studio_')) {
-    log.warn(
-      { error: existing.error },
-      'craft attempt already failed, only the classic job is left',
-    )
-    return classicJob(message)
+  log.info({ state: state.state, expired, attempt: ctx.n }, 'studio job state')
+  // A reel the box finished is shipped even when it took longer than the limit.
+  if (state.state === 'done') return finishCraft(ctx, state)
+  if (state.state === 'running') {
+    if (expired) return attemptFailed(ctx, 'timeout', undefined, true)
+    return craftChecksAgain(ctx)
   }
+  return attemptFailed(ctx, state.state, state, true)
+}
 
-  if (submitted) {
-    progress.holdRender = true
-    const startedAt = existing.startedAt?.getTime()
-    const now = deps.now?.() ?? Date.now()
-    if (startedAt !== undefined && now - startedAt > STUDIO_TIME_LIMIT_MS) {
-      return craftFallback(run, 'timeout', undefined, true)
-    }
-    let state: StudioState
+function craftChecksAgain(ctx: CraftCtx): DeferResult {
+  return {
+    action: 'defer',
+    delaySeconds: STUDIO_CHECK_IN_DELAY_SECONDS,
+    message: craftMessage(ctx, {
+      deferrals: (ctx.message.deferrals ?? 0) + 1,
+      accepted: true,
+      unreachableSince: null,
+    }),
+  }
+}
+
+async function submitCraft(
+  ctx: CraftCtx,
+  settings: CraftSettings | null,
+  script: ReelScript,
+): Promise<JobResult> {
+  const { deps, item, progress, log, key, message } = ctx
+  const craft = deps.craft
+  if (!craft || !settings) return configWait(ctx, 'studio_unconfigured')
+  const configured = craft.client !== null
+
+  let resolved: ResolvedCraftProfile | null = null
+  let profileError: string | null = null
+  if (configured) {
     try {
-      state = await client.state(jobId)
+      resolved = await craft.resolveProfile(settings.craftProfileName)
     } catch (err) {
-      return craftWaitOrFallback(run, err, true)
+      profileError = err instanceof CraftProfileError ? err.reason : 'resolve_failed'
+      log.warn(
+        { profile: settings.craftProfileName, reason: profileError },
+        'craft profile unusable',
+      )
     }
-    log.info({ state: state.state }, 'studio job state')
-    if (state.state === 'running') return craftWaiting(run, STUDIO_CHECK_IN_DELAY_SECONDS, true)
-    if (state.state === 'done') return finishCraft(run, state, jobId)
-    return craftFallback(run, FALLBACK_STATE_REASON[state.state], state, true)
+  }
+  const spentToday = resolved ? await deps.store.studioSpentTodayUsd() : 0
+  const gate = craftGate(
+    {
+      ...settings,
+      studioConfigured: configured,
+      perReelUsd: resolved?.profile.budget.perReelUsd ?? null,
+      profileError,
+      promptMissing: resolved ? missingPrompt(resolved) : null,
+    },
+    spentToday,
+  )
+  if (!gate.go) {
+    if (gate.kind === 'config') return configWait(ctx, gate.reason)
+    const delaySeconds = capWaitSeconds(clock(deps), message.priority === true)
+    await noteWaiting(ctx, gate.reason, delaySeconds)
+    log.info(
+      {
+        reason: gate.reason,
+        spentToday,
+        perReelUsd: resolved?.profile.budget.perReelUsd,
+        cap: settings.studioDailySpendCapUsd,
+        delaySeconds,
+      },
+      'craft job waits for the daily cap to reset',
+    )
+    return { action: 'defer', delaySeconds, message: craftMessage(ctx) }
   }
 
-  let profile = resolved
-  if (!profile) {
-    try {
-      profile = await deps.craft!.resolveProfile((await deps.craft!.settings()).craftProfileName)
-    } catch (err) {
-      log.warn(errorFields(err), 'craft profile did not resolve at submit')
-      return craftFallback(run, 'profile_unresolved', undefined, false)
-    }
-  }
-  const absent = missingPrompt(profile)
-  if (absent) {
-    log.warn({ prompt: absent }, 'craft prompt missing at submit')
-    return craftFallback(run, 'prompt_missing', undefined, false, [`prompt_missing:${absent}`])
-  }
-  const spentToday = await deps.store.studioSpentTodayUsd()
-  const cap = (await deps.craft!.settings()).studioDailySpendCapUsd
-  if (
-    studioCapExceeded({
-      spentTodayUsd: spentToday,
-      perReelUsd: profile.profile.budget.perReelUsd,
-      capUsd: cap,
-    })
-  ) {
-    log.warn(
-      { spentToday, perReelUsd: profile.profile.budget.perReelUsd, cap },
-      'spend cap at submit',
-    )
-    return craftFallback(run, 'spend_cap', undefined, false)
-  }
+  const profile = resolved!
+  const client = craft.client!
   await deps.store.markRendering(key, true)
   progress.holdRender = true
   const broll = await fetchBroll(deps, item, script, log)
   const job = buildStudioJob({
-    jobId,
-    item: { ...item, source: item.source },
+    jobId: ctx.jobId,
+    item: { ...item, source: item.source! },
     resolved: profile,
     broll,
   })
@@ -811,6 +884,7 @@ async function runCraft(
       images: job.images.length,
       broll: job.broll.length,
       perReelUsd: profile.profile.budget.perReelUsd,
+      attempt: ctx.n,
     },
     'submitting craft job',
   )
@@ -818,91 +892,155 @@ async function runCraft(
     await client.submit(job)
   } catch (err) {
     progress.holdRender = false
-    await releaseRenderForRetry(deps, key, log)
-    return craftWaitOrFallback(run, err, false)
+    return craftWait(ctx, err, false)
   }
-  return craftWaiting(run, STUDIO_CHECK_IN_DELAY_SECONDS, true)
+  return craftChecksAgain(ctx)
 }
 
-function classicJob(message: JobMessage): DeferResult {
+/** Leaves a note on the queued render saying why and until when it waits, so nothing reaps it. */
+async function noteWaiting(ctx: CraftCtx, reason: string, delaySeconds: number): Promise<void> {
+  try {
+    await ctx.deps.store.markWaiting(ctx.key, {
+      reason,
+      until: new Date(clock(ctx.deps) + delaySeconds * 1000),
+    })
+  } catch (err) {
+    ctx.log.warn(errorFields(err), 'could not note the wait on the render (non-fatal)')
+  }
+}
+
+async function raiseAlert(ctx: CraftCtx, input: AlertInput): Promise<void> {
+  try {
+    await ctx.deps.alert?.(input)
+  } catch (err) {
+    ctx.log.warn({ alert: input.key, ...errorFields(err) }, 'alert not raised (non-fatal)')
+  }
+}
+
+/** The job cannot start for want of a profile, a prompt or the studio URL: look again soon, loudly. */
+async function configWait(ctx: CraftCtx, reason: string): Promise<JobResult> {
+  ctx.log.warn({ reason }, 'craft job cannot start, waiting')
+  await noteWaiting(ctx, reason, STUDIO_CONFIG_RETRY_DELAY_SECONDS)
+  await raiseAlert(ctx, {
+    key: 'studio_config_unusable',
+    message: 'Craft reels cannot start and are waiting; nothing is rendered as classic',
+    fields: { reason },
+  })
   return {
     action: 'defer',
-    delaySeconds: 0,
-    message: {
-      itemId: message.itemId,
-      pipeline: 'classic',
-      ...(message.priority ? { priority: true } : {}),
-    },
+    delaySeconds: STUDIO_CONFIG_RETRY_DELAY_SECONDS,
+    message: craftMessage(ctx),
   }
 }
 
-function craftWaiting(run: CraftRun, delaySeconds: number, accepted: boolean): DeferResult {
-  const deferrals = (run.message.deferrals ?? 0) + 1
+/** Busy and unreachable wait without an end; a box that refuses the job is a failed attempt. */
+async function craftWait(ctx: CraftCtx, err: unknown, accepted: boolean): Promise<JobResult> {
+  if (!(err instanceof RenderJobError)) throw err
+  const { deps, log, message } = ctx
+  const unreachable = err.code === 'container_unreachable'
+  if (!unreachable && !isBusyCode(err.code)) {
+    log.warn({ code: err.code }, 'studio box refused the job')
+    return attemptFailed(ctx, 'failed', undefined, accepted, [err.message])
+  }
+  const now = clock(deps)
+  const deferrals = (message.deferrals ?? 0) + 1
+  const since = unreachable ? (message.unreachableSince ?? now) : null
+  if (since !== null && now - since >= STUDIO_UNREACHABLE_ALERT_MS) {
+    log.error({ unreachableMs: now - since }, 'studio box unreachable for hours, still waiting')
+    await raiseAlert(ctx, {
+      key: 'studio_unreachable',
+      message: 'The studio box has not answered for over 2 hours; craft reels are waiting',
+      fields: { hours: Math.floor((now - since) / 3_600_000), deferrals },
+    })
+  }
+  const delaySeconds = studioWaitDelaySeconds(deferrals, message.priority === true)
+  if (!accepted) await noteWaiting(ctx, unreachable ? 'box_unreachable' : 'box_busy', delaySeconds)
+  log.info({ code: err.code, accepted, deferrals, delaySeconds }, 'studio box not ready, deferring')
   return {
     action: 'defer',
     delaySeconds,
-    message: deferredMessage(run.message, { pipeline: CRAFT_PIPELINE }, deferrals, accepted),
+    message: craftMessage(ctx, { deferrals, accepted, unreachableSince: since }),
   }
 }
 
-/** Busy and unreachable wait, a refusal falls back; both give up for classic after the deferral cap. */
-async function craftWaitOrFallback(
-  run: CraftRun,
-  err: unknown,
-  submitted: boolean,
-): Promise<JobResult> {
-  if (!(err instanceof RenderJobError)) throw err
-  const { log, message } = run
-  const waits = isBusyCode(err.code) || err.code === 'container_unreachable'
-  if (!waits) {
-    log.warn({ code: err.code }, 'studio box refused the job')
-    return craftFallback(run, 'failed', undefined, submitted, [err.message])
-  }
-  if ((message.deferrals ?? 0) + 1 > BUSY_MAX_DEFERRALS) {
-    return craftFallback(
-      run,
-      isBusyCode(err.code) ? 'busy_timeout' : 'unreachable_timeout',
-      undefined,
-      submitted,
-    )
-  }
-  log.info({ code: err.code, submitted }, 'studio box not ready, deferring')
-  return craftWaiting(
-    run,
-    message.priority ? PRIORITY_BUSY_RETRY_DELAY_SECONDS : STUDIO_CHECK_IN_DELAY_SECONDS,
-    submitted,
-  )
-}
-
-/** Records why the craft attempt did not ship, then queues the same item as classic, once. */
-async function craftFallback(
-  run: CraftRun,
-  reason: CraftFallbackReason,
+/**
+ * Records why the craft attempt did not ship, then starts the next attempt after a short pause;
+ * after the last one the render stays failed and the item is failed as studio_exhausted.
+ */
+async function attemptFailed(
+  ctx: CraftCtx,
+  reason: CraftAttemptReason,
   state: StudioState | undefined,
   onBox: boolean,
   extraReasons: string[] = [],
+  final = false,
 ): Promise<JobResult> {
-  const { deps, log, key, message } = run
+  const { deps, log, key, message, n } = ctx
   const reasons = [...(state?.reasons ?? []), ...extraReasons]
   if (state?.report) await recordCraftSpend(deps, state.report, key, log)
-  else if (onBox) await recordEstimatedSpend(run, reason)
-  await deps.store.markFallback(
-    key,
-    `studio_${reason}`,
-    pipelineMeta(state?.report, { fallback: { reason, reasons } }),
-  )
-  if (onBox) await deps.craft?.client?.remove(containerJobId(key))
-  log.warn({ reason, reasons }, 'craft reel fell back to classic')
-  return classicJob(message)
+  else if (onBox) await recordEstimatedSpend(ctx, reason)
+  if (onBox) await deps.craft?.client?.remove(ctx.jobId)
+
+  const attempts = [
+    ...ctx.history.attempts.filter((a) => a.n !== n),
+    { n, reason, reasons, at: new Date(clock(deps)).toISOString() },
+  ]
+  const meta = pipelineMeta(state?.report, { attempts, earlier: ctx.history.earlier })
+  if (!final && n < STUDIO_MAX_ATTEMPTS) {
+    await deps.store.markAttemptRetry(key, meta)
+    log.warn(
+      { reason, reasons, attempt: n, next: n + 1 },
+      'craft attempt failed, starting the next',
+    )
+    return {
+      action: 'defer',
+      delaySeconds: STUDIO_ATTEMPT_RETRY_DELAY_SECONDS,
+      message: {
+        itemId: message.itemId,
+        pipeline: CRAFT_PIPELINE,
+        craftAttempt: n + 1,
+        ...(message.priority ? { priority: true } : {}),
+      },
+    }
+  }
+
+  await deps.store.markExhausted(key, 'studio_exhausted', meta)
+  ctx.history = { attempts, earlier: ctx.history.earlier }
+  log.error({ reason, reasons, attempts: attempts.length }, 'craft attempts used up, failing item')
+  await failExhaustedItem(ctx)
+  await raiseAlert(ctx, {
+    key: 'studio_exhausted',
+    message: 'A craft reel used all its attempts and the item failed',
+    fields: { attempts: attempts.length, lastReason: reason },
+  })
+  return { action: 'ack' }
+}
+
+/** An item that is still waiting for its reel is failed; one that already has a reel keeps it. */
+async function failExhaustedItem(ctx: CraftCtx): Promise<void> {
+  const { deps, item, progress, log, deliveryAttempts } = ctx
+  if (progress.status !== 'embedded' && progress.status !== 'voiced') return
+  try {
+    await deps.transition({
+      itemId: item.id,
+      from: progress.status,
+      to: 'failed',
+      attempt: deliveryAttempts,
+      error: 'studio_exhausted',
+      meta: { pipeline: CRAFT_PIPELINE, attempts: ctx.history.attempts.map((a) => a.reason) },
+    })
+  } catch (err) {
+    if (!(err instanceof StaleTransitionError)) throw err
+    log.warn('item already moved on while failing it')
+  }
 }
 
 /** The box took the job and gave no report: book the profile budget so the cap sees the attempt. */
-async function recordEstimatedSpend(run: CraftRun, reason: CraftFallbackReason): Promise<void> {
-  const { deps, log, key } = run
+async function recordEstimatedSpend(ctx: CraftCtx, reason: CraftAttemptReason): Promise<void> {
+  const { deps, log, key } = ctx
   try {
-    const profile =
-      run.resolved ??
-      (await deps.craft!.resolveProfile((await deps.craft!.settings()).craftProfileName))
+    const settings = await deps.craft!.settings()
+    const profile = await deps.craft!.resolveProfile(settings.craftProfileName)
     await deps.spend(
       craftEstimateSpendRow({
         perReelUsd: profile.profile.budget.perReelUsd,
@@ -917,13 +1055,13 @@ async function recordEstimatedSpend(run: CraftRun, reason: CraftFallbackReason):
   }
 }
 
-async function finishCraft(run: CraftRun, state: StudioState, jobId: string): Promise<JobResult> {
-  const { deps, item, progress, log, key, deliveryAttempts } = run
+async function finishCraft(ctx: CraftCtx, state: StudioState): Promise<JobResult> {
+  const { deps, item, progress, log, key, deliveryAttempts, jobId } = ctx
   const client = deps.craft!.client!
   const report = state.report
-  if (!report?.video) return craftFallback(run, 'bad_report', state, true)
+  if (!report?.video) return attemptFailed(ctx, 'bad_report', state, true)
   const { bytes } = report.video
-  if (bytes > MAX_VIDEO_BYTES) return craftFallback(run, 'too_large', state, true)
+  if (bytes > MAX_VIDEO_BYTES) return attemptFailed(ctx, 'too_large', state, true)
 
   const videoKey = videoKeyFor(item.id, key)
   const posterKey = posterKeyFor(item.id, key)
@@ -954,10 +1092,16 @@ async function finishCraft(run: CraftRun, state: StudioState, jobId: string): Pr
     )
   } catch (err) {
     if (err instanceof RenderJobError && err.code === 'too_large') {
-      return craftFallback(run, 'too_large', state, true)
+      return attemptFailed(ctx, 'too_large', state, true)
     }
     if (err instanceof RenderJobError && err.code === 'bad_container_response') {
-      return craftFallback(run, 'bad_report', state, true)
+      return attemptFailed(ctx, 'bad_report', state, true)
+    }
+    if (
+      err instanceof RenderJobError &&
+      (isBusyCode(err.code) || err.code === 'container_unreachable')
+    ) {
+      return craftWait(ctx, err, true)
     }
     throw err
   }
@@ -972,7 +1116,10 @@ async function finishCraft(run: CraftRun, state: StudioState, jobId: string): Pr
     credits: craftCredits(report),
     box: 'studio',
     pipeline: CRAFT_PIPELINE,
-    pipelineMeta: pipelineMeta(report),
+    pipelineMeta: pipelineMeta(report, {
+      attempts: ctx.history.attempts,
+      earlier: ctx.history.earlier,
+    }),
   })
   await client.remove(jobId)
   await recordCraftSpend(deps, report, key, log)
@@ -990,6 +1137,7 @@ async function finishCraft(run: CraftRun, state: StudioState, jobId: string): Pr
       bytes,
       costUsd: report.totalUsd,
       fallbackScenes: report.fallbacks.length,
+      attempt: ctx.n,
     },
     'craft render job done',
   )

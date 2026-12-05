@@ -23,3 +23,9 @@ export function posterKeyForVideoKey(videoKey: string): string | null {
 export function containerJobId(renderKey: string): string {
   return `r${renderKey.slice(0, 40)}`
 }
+
+/** A later craft attempt gets its own box job, so a leftover job of an earlier one cannot answer for it. */
+export function craftJobId(renderKey: string, attempt: number): string {
+  const base = containerJobId(renderKey)
+  return attempt > 1 ? `${base}-a${attempt}` : base
+}

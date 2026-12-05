@@ -766,6 +766,15 @@ describe('reconcile', () => {
     expect(stuck.sql).toContain('"render"."started_at" >')
   })
 
+  it('keeps a craft render waiting for the daily cap or the box live until its wake time passes', async () => {
+    const fake = scriptedDb({})
+    await reconcile(fake.db, queues(), testLog, now)
+    const stuck = fake.find('"queued_at" <')[0]!
+    expect(stuck.sql).toContain(`pipeline_meta -> 'waiting' ->> 'until'`)
+    const times = stuck.params.filter((p): p is Date => p instanceof Date).map((d) => d.getTime())
+    expect(times).toContain(now.getTime() - 10 * 60_000)
+  })
+
   it('ignores items queued past the live window when counting in-flight renders', async () => {
     const fake = scriptedDb({})
     await reconcile(fake.db, queues(), testLog, now)

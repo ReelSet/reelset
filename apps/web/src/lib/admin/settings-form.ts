@@ -76,11 +76,11 @@ const HINTS: Record<string, string> = {
   instagram_publisher:
     'How reels reach Instagram: unofficial = the instagrapi login on the render box; official = the Meta API with the access token saved on the Instagram admin page',
   reel_pipeline:
-    'Version used for new reels. studio-craft needs the profile below to resolve, otherwise the save is refused; items that cannot go craft fall back to classic',
+    'Version used for new reels. studio-craft needs the profile below to resolve, otherwise the save is refused; a craft reel that cannot be made waits and retries, it never becomes classic; classic is only the rollback value',
   craft_profile_name:
     'Which craft profile (recipe) new craft renders use. Activate versions on the Craft tab',
   studio_daily_spend_cap_usd:
-    'Craft (studio) LLM spend cap per UTC day, USD; over it, new items go classic',
+    'Craft (studio) LLM spend cap per UTC day, USD; over it, craft reels wait for the next UTC day (never classic)',
   instagram_ai_label:
     "Official publisher only: mark each reel with Instagram's AI-generated label (is_ai_generated)",
 }

@@ -88,7 +88,7 @@ export type CraftSettings = {
 }
 
 export type CraftDeps = {
-  /** Null when STUDIO_BOX_URL or its token is not set: every craft request goes classic. */
+  /** Null when STUDIO_BOX_URL or its token is not set: craft jobs wait for it. */
   client: StudioClient | null
   settings: () => Promise<CraftSettings>
   resolveProfile: (name: string) => Promise<ResolvedCraftProfile>
@@ -259,7 +259,7 @@ export function craftEstimateSpendRow(input: {
   perReelUsd: number
   renderKey: string
   profile: string
-  reason: CraftFallbackReason
+  reason: CraftAttemptReason
 }): SpendInput {
   return {
     category: 'llm',
@@ -276,27 +276,57 @@ export function craftEstimateSpendRow(input: {
   }
 }
 
-export type CraftFallback = { reason: CraftFallbackReason; reasons?: string[] }
-
-export const CRAFT_FALLBACK_REASONS = [
+export const CRAFT_ATTEMPT_REASONS = [
   'gated',
   'failed',
   'absent',
   'timeout',
   'too_large',
   'bad_report',
-  'busy_timeout',
-  'unreachable_timeout',
-  'profile_unresolved',
-  'prompt_missing',
-  'spend_cap',
+  'no_source',
 ] as const
-export type CraftFallbackReason = (typeof CRAFT_FALLBACK_REASONS)[number]
+export type CraftAttemptReason = (typeof CRAFT_ATTEMPT_REASONS)[number]
+
+/** One craft attempt that did not ship; `at` is when it ended. Reasons are rule names, never text. */
+export type CraftAttemptRecord = {
+  n: number
+  reason: CraftAttemptReason
+  reasons: string[]
+  at: string
+}
+
+export type CraftFallback = { reason: CraftAttemptReason; reasons?: string[] }
+
+const attemptRecordSchema = z.object({
+  n: z.number().int().min(1),
+  reason: z.enum(CRAFT_ATTEMPT_REASONS),
+  reasons: z.array(z.string()).catch([]),
+  at: z.string(),
+})
+
+/** The attempt history stored in a render row's meta; anything malformed is dropped. */
+export function attemptsOf(
+  meta: unknown,
+  key: 'attempts' | 'earlier' = 'attempts',
+): CraftAttemptRecord[] {
+  const list =
+    typeof meta === 'object' && meta !== null ? (meta as Record<string, unknown>)[key] : null
+  if (!Array.isArray(list)) return []
+  return list.flatMap((entry) => {
+    const parsed = attemptRecordSchema.safeParse(entry)
+    return parsed.success ? [parsed.data] : []
+  })
+}
 
 /** Names, versions, hashes and numbers: nothing here may carry prompt or script text. */
 export function pipelineMeta(
   report: StudioReport | undefined,
-  extra: { fallback?: CraftFallback; profile?: string } = {},
+  extra: {
+    fallback?: CraftFallback
+    profile?: string
+    attempts?: readonly CraftAttemptRecord[]
+    earlier?: readonly CraftAttemptRecord[]
+  } = {},
 ): Record<string, unknown> {
   const meta: Record<string, unknown> = { pipeline: CRAFT_PIPELINE }
   if (extra.profile) meta.profile = extra.profile
@@ -324,6 +354,15 @@ export function pipelineMeta(
       ...(report.video ? { video: report.video } : {}),
     })
   }
+  if (extra.attempts?.length) {
+    meta.attempts = extra.attempts.map((a) => ({
+      n: a.n,
+      reason: a.reason,
+      reasons: a.reasons.map(clip),
+      at: a.at,
+    }))
+  }
+  if (extra.earlier?.length) meta.earlier = extra.earlier
   if (extra.fallback) {
     meta.fallback = {
       reason: extra.fallback.reason,

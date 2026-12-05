@@ -32,7 +32,7 @@ export const BOX_SAMPLE_RETENTION_DAYS = 30
 export const DEFAULT_MEDIA_BASE_URL = 'https://media.reelset.app'
 
 export const STUCK_RENDER_MINUTES = 60
-// A craft render takes about 8 minutes on the studio box; past this it is lost and the item goes classic.
+// A craft render takes about 8 minutes on the studio box; past this the attempt is lost and the next one starts.
 export const STUDIO_TIME_LIMIT_MINUTES = 40
 export const STUDIO_TIME_LIMIT_MS = STUDIO_TIME_LIMIT_MINUTES * 60_000
 export const STUDIO_CHECK_IN_DELAY_SECONDS = 45
@@ -66,7 +66,22 @@ export const STUDIO_FAILURE_WINDOW_MS = 60 * 60_000
 export const STUDIO_FAILURE_RATE_THRESHOLD = 0.2
 // Craft is capped at a few reels a day, so the failure rate needs a lower floor than classic's 5.
 export const STUDIO_FAILURE_MIN_ATTEMPTS = 2
-export const STUDIO_FALLBACK_WINDOW_MS = 24 * 60 * 60_000
-export const STUDIO_FALLBACK_RATE_THRESHOLD = 0.3
-export const STUDIO_FALLBACK_MIN_ATTEMPTS = 3
+export const STUDIO_ATTEMPT_WINDOW_MS = 24 * 60 * 60_000
+export const STUDIO_ATTEMPT_FAILURE_RATE_THRESHOLD = 0.3
+export const STUDIO_ATTEMPT_MIN_ATTEMPTS = 3
+// Craft never ends as classic: an item gets this many craft attempts in total, then it is failed.
+export const STUDIO_MAX_ATTEMPTS = 3
+export const STUDIO_ATTEMPT_RETRY_DELAY_SECONDS = 120
+// A busy or unreachable studio box is waited for without a cap on the count; the pause grows to this.
+export const STUDIO_WAIT_MAX_DELAY_SECONDS = 10 * 60
+export const STUDIO_WAIT_BACKOFF_EVERY = 20
+// A job that cannot start for want of a profile, a prompt or a studio URL re-checks at this pace.
+export const STUDIO_CONFIG_RETRY_DELAY_SECONDS = 10 * 60
+export const STUDIO_UNREACHABLE_ALERT_MS = 2 * 60 * 60_000
+// Cloudflare Queues cannot delay a message longer than 12 hours.
+export const QUEUE_MAX_DELAY_SECONDS = 12 * 60 * 60
+// The daily cap counts from 00:00 UTC; a job waiting for it wakes a few minutes later.
+export const STUDIO_CAP_RESET_GRACE_MS = 5 * 60_000
+// Normal jobs wake after the requested reels, which are the ones a person is waiting for.
+export const STUDIO_CAP_NORMAL_EXTRA_MS = 10 * 60_000
 export const CRAFT_ATTEMPT_ROW_LIMIT = 2000

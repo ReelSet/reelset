@@ -5,7 +5,7 @@ import { button, input } from '@/components/admin/primitives'
 import { KV } from '@/components/admin/drawer/blocks'
 import { SubmitButton } from '@/components/admin/SubmitButton'
 
-const RENDERABLE = new Set(['embedded', 'voiced', 'rendered'])
+const RENDERABLE = new Set(['embedded', 'voiced', 'rendered', 'failed'])
 
 function Notes({ title, lines }: { title: string; lines: string[] }) {
   if (lines.length === 0) return null
@@ -29,6 +29,13 @@ export function PipelineDetails({ view }: { view: RenderPipelineView }) {
       {view.kitVersion !== null ? <KV k="Kit" v={`v${view.kitVersion}`} /> : null}
       {view.promptSet ? <KV k="Prompt set" v={view.promptSet.slice(0, 12)} /> : null}
       {view.totalUsd !== null ? <KV k="Craft cost" v={fmtUsd(view.totalUsd)} /> : null}
+      {view.waiting ? (
+        <KV k="Waiting" v={`${view.waiting.reason} until ${view.waiting.until}`} />
+      ) : null}
+      <Notes
+        title="Craft attempts that did not ship"
+        lines={view.attempts.map((a) => [`#${a.n} ${a.reason}`, ...a.reasons].join(': '))}
+      />
       {view.fellBack ? <KV k="Fell back to classic" v={view.fellBack.reason} /> : null}
       <Notes title="Fallback reasons" lines={view.fellBack?.reasons ?? []} />
       <Notes
