@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const revalidateTag = vi.fn()
 vi.mock('next/cache', () => ({ revalidateTag: (...a: unknown[]) => revalidateTag(...a) }))
+const purge = vi.fn()
+const waitUntil = vi.fn()
+let cf: { env: object; ctx: object } | undefined
+vi.mock('@/server/cf', () => ({ cfContext: () => cf }))
 
 const { expireReels } = await import('./cache-revalidate')
 const log = pino({ level: 'silent' })
@@ -12,6 +16,9 @@ const B = '7f00aa00-1111-4222-8333-444455556666'
 describe('expireReels', () => {
   beforeEach(() => {
     revalidateTag.mockReset()
+    purge.mockReset().mockResolvedValue({ success: true })
+    waitUntil.mockReset()
+    cf = undefined
   })
 
   it('expires each reel tag once and the shared feed tag, immediately', () => {
@@ -33,5 +40,19 @@ describe('expireReels', () => {
       throw new Error('no store')
     })
     expect(() => expireReels([A], log)).not.toThrow()
+  })
+
+  it('purges the Workers Cache so cached pages drop the reel too', () => {
+    cf = { env: {}, ctx: { cache: { purge }, waitUntil } }
+    expireReels([A], log)
+    expect(purge).toHaveBeenCalledWith({ purgeEverything: true })
+    expect(waitUntil).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips the purge outside Workers or without Workers Cache', () => {
+    expireReels([A], log)
+    cf = { env: {}, ctx: { waitUntil } }
+    expireReels([A], log)
+    expect(waitUntil).not.toHaveBeenCalled()
   })
 })

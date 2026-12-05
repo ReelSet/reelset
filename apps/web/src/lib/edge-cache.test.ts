@@ -155,7 +155,7 @@ describe('shapeForWorkersCache', () => {
 
   it('lets a shared-cacheable public page through, varied by host and accept', () => {
     const out = shapeForWorkersCache(get('/'), page(), ADMIN)
-    expect(cdn(out)).toBeNull()
+    expect(cdn(out)).toBe('max-age=300, stale-while-revalidate=86400')
     expect(out.headers.get('vary')).toBe('RSC, Next-Router-State-Tree, Host, Accept')
     expect(out.headers.get('cache-control')).toBe('s-maxage=300, stale-while-revalidate=2592000')
   })
@@ -185,5 +185,16 @@ describe('shapeForWorkersCache', () => {
   it('keeps non-GET requests out', () => {
     const post = new Request('https://reelset.app/', { method: 'POST' })
     expect(cdn(shapeForWorkersCache(post, page(), ADMIN))).toBe('no-store')
+  })
+
+  it('holds a page at least five minutes however little ISR time is left', () => {
+    const soon = page({ 'cache-control': 's-maxage=1, stale-while-revalidate=2592000' })
+    expect(cdn(shapeForWorkersCache(get('/'), soon, ADMIN))).toBe(
+      'max-age=300, stale-while-revalidate=86400',
+    )
+    const long = page({ 'cache-control': 'public, s-maxage=3600' })
+    expect(cdn(shapeForWorkersCache(get('/r/x'), long, ADMIN))).toBe(
+      'max-age=3600, stale-while-revalidate=86400',
+    )
   })
 })

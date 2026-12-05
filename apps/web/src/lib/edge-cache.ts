@@ -90,6 +90,10 @@ export async function withRange(full: Response, range: string | null): Promise<R
 
 const CDN_CACHE_CONTROL = 'cloudflare-cdn-cache-control'
 const SHARED_VARY = ['Host', 'Accept']
+// OpenNext sends the ISR time left as s-maxage, down to 1s; a quiet page would then miss on almost
+// every visit. Content changes purge the cache (expireReels), so the floor only delays rankings.
+const MIN_EDGE_SECONDS = 300
+const EDGE_STALE_SECONDS = 86_400
 
 function addVary(current: string | null, names: string[]): string {
   const have = new Set((current ?? '').split(',').map((v) => v.trim().toLowerCase()))
@@ -110,17 +114,20 @@ export function shapeForWorkersCache(
   if (res.status < 200) return res
   const out = new Response(res.body, res)
   const cc = (res.headers.get('cache-control') ?? '').toLowerCase()
+  const sMaxAge = /\bs-maxage=(\d+)/.exec(cc)
   const shared =
     (req.method === 'GET' || req.method === 'HEAD') &&
     new URL(req.url).hostname !== adminHost &&
     res.status === 200 &&
     !res.headers.has('set-cookie') &&
-    /\bs-maxage=\d+/.test(cc) &&
+    sMaxAge !== null &&
     !/\b(?:private|no-store|no-cache)\b/.test(cc)
   if (!shared) {
     out.headers.set(CDN_CACHE_CONTROL, 'no-store')
     return out
   }
+  const ttl = Math.max(Number(sMaxAge[1]), MIN_EDGE_SECONDS)
+  out.headers.set(CDN_CACHE_CONTROL, `max-age=${ttl}, stale-while-revalidate=${EDGE_STALE_SECONDS}`)
   out.headers.set('vary', addVary(res.headers.get('vary'), SHARED_VARY))
   return out
 }
