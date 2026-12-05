@@ -20,11 +20,16 @@ fi
 
 fail() { echo "api smoke: FAIL: $*" >&2; exit 1; }
 
+AUTH_CFG="$(mktemp)"
+trap 'rm -f "$AUTH_CFG"' EXIT
+chmod 600 "$AUTH_CFG"
+printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" >"$AUTH_CFG"
+
 # http METHOD PATH [auth]: sets CODE and BODY
 http() {
   local args=(-sS --max-time 20 -X "$1" -w '\n%{http_code}') resp
   if [ "${3:-}" = auth ]; then
-    args+=(-K <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN"))
+    args+=(-K "$AUTH_CFG")
   fi
   resp="$(curl "${args[@]}" "$BASE$2")" || fail "$1 $2: request failed"
   CODE="${resp##*$'\n'}"
