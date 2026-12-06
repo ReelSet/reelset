@@ -199,6 +199,28 @@ describe('job outcomes', () => {
     expect(statSync(dir).mode & 0o777).toBe(0o700)
   })
 
+  it('done: keeps trace.json next to the video and serves it as a file', async () => {
+    const root = newRoot()
+    const { m } = manager(
+      root,
+      doneRun((dir) => writeFileSync(join(dir, 'trace.json'), '{"v":1}')),
+    )
+    await m.submit(job())
+    await settle(m)
+    const dir = join(root, 'job-1')
+    expect(readdirSync(dir).sort()).toEqual(['out', 'result.json', 'trace.json'])
+    expect(m.file('job-1', 'trace')).toEqual({ path: join(dir, 'trace.json'), bytes: 7 })
+  })
+
+  it('done: a job without a trace has none to serve', async () => {
+    const root = newRoot()
+    const { m } = manager(root, doneRun())
+    await m.submit(job())
+    await settle(m)
+    expect(m.file('job-1', 'trace')).toBeNull()
+    expect(m.file('job-1', 'video')).not.toBeNull()
+  })
+
   it('gated: carries the reasons and the report, and removes the dir at once', async () => {
     const root = newRoot()
     const { m } = manager(root, async () => ({
@@ -421,5 +443,18 @@ describe('JobManager.recover', () => {
     expect(state.state).toBe('done')
     expect(state.report?.jobId).toBe('job-1')
     expect(second.m.file('job-1', 'video')?.bytes).toBe(11)
+  })
+
+  it('takes the trace of a finished job back too', async () => {
+    const root = newRoot()
+    const first = manager(
+      root,
+      doneRun((dir) => writeFileSync(join(dir, 'trace.json'), '{"v":1}')),
+    )
+    await first.m.submit(job('job-1'))
+    await settle(first.m, 'job-1')
+    const second = manager(root, doneRun())
+    await second.m.recover()
+    expect(second.m.file('job-1', 'trace')?.bytes).toBe(7)
   })
 })

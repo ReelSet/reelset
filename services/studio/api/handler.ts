@@ -50,6 +50,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 const MEDIA = {
   video: { type: 'video/mp4' },
   poster: { type: 'image/jpeg' },
+  trace: { type: 'application/json' },
 } as const
 
 /** The box API: one request handler, no framework. Everything but /health needs the bearer token. */
@@ -128,7 +129,7 @@ export function createHandler(deps: HandlerDeps) {
     }
 
     const kind = parts[2]
-    if (kind !== 'video' && kind !== 'poster') {
+    if (kind !== 'video' && kind !== 'poster' && kind !== 'trace') {
       send(res, 404, { error: 'not_found' })
       return 404
     }

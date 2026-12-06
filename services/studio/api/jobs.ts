@@ -2,6 +2,7 @@ import { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/pr
 import { join } from 'node:path'
 import type { Logger } from 'pino'
 import { reportSchema, type JobState, type Report } from '../contract/job'
+import { TRACE_FILE } from '../contract/trace'
 import type { RunJob, RunOutcome } from '../craft/engine/run'
 import { SAFE_ID } from './payload'
 
@@ -9,7 +10,9 @@ const MINUTE = 60_000
 const VIDEO = join('out', 'final.mp4')
 const POSTER = join('out', 'poster.jpg')
 const RESULT = 'result.json'
-const KEEP = new Set(['out', RESULT])
+const KEEP = new Set(['out', RESULT, TRACE_FILE])
+
+type Bytes = { video: number; poster: number; trace?: number }
 
 export type RunFn = (input: {
   job: RunJob
@@ -42,7 +45,7 @@ type Ended = {
   state: JobState['state']
   reasons?: string[]
   report?: Report
-  bytes?: { video: number; poster: number }
+  bytes?: Bytes
 }
 
 type Entry = {
@@ -57,7 +60,7 @@ type Entry = {
   timedOut: boolean
   removed: boolean
   done: Promise<void>
-  bytes?: { video: number; poster: number }
+  bytes?: Bytes
 }
 
 /**
@@ -206,17 +209,21 @@ export class JobManager {
       return this.discard(entry, outcome.state, outcome.reasons, outcome.report ?? undefined)
     }
     const sizes = await Promise.all(
-      [VIDEO, POSTER].map((rel) =>
+      [VIDEO, POSTER, TRACE_FILE].map((rel) =>
         stat(join(entry.dir, rel)).then(
           (s) => (s.isFile() ? s.size : null),
           () => null,
         ),
       ),
     )
-    const [video, poster] = sizes
+    const [video, poster, trace] = sizes
     if (!video || !poster) return this.discard(entry, 'failed', ['output:missing'])
     await this.keepOutput(entry, outcome.report)
-    return { state: 'done', report: outcome.report, bytes: { video, poster } }
+    return {
+      state: 'done',
+      report: outcome.report,
+      bytes: { video, poster, ...(trace ? { trace } : {}) },
+    }
   }
 
   /** A job that will not be fetched: delete everything it left. */
@@ -230,7 +237,7 @@ export class JobManager {
     return { state, reasons, report }
   }
 
-  /** A done job keeps its video and poster until it is fetched and deleted, or swept. */
+  /** A done job keeps its video, poster and trace until they are fetched and deleted, or swept. */
   private async keepOutput(entry: Entry, report: Report): Promise<void> {
     for (const name of await readdir(entry.dir)) {
       if (!KEEP.has(name)) await rm(join(entry.dir, name), { recursive: true, force: true })
@@ -255,12 +262,13 @@ export class JobManager {
     }
   }
 
-  file(jobId: string, kind: 'video' | 'poster'): { path: string; bytes: number } | null {
+  file(jobId: string, kind: 'video' | 'poster' | 'trace'): { path: string; bytes: number } | null {
     const e = this.entries.get(jobId)
-    if (!e || e.state !== 'done') return null
-    return e.bytes
-      ? { path: join(e.dir, kind === 'video' ? VIDEO : POSTER), bytes: e.bytes[kind] }
-      : null
+    if (!e || e.state !== 'done' || !e.bytes) return null
+    const bytes = e.bytes[kind]
+    if (!bytes) return null
+    const rel = kind === 'video' ? VIDEO : kind === 'poster' ? POSTER : TRACE_FILE
+    return { path: join(e.dir, rel), bytes }
   }
 
   async remove(jobId: string): Promise<void> {
@@ -332,6 +340,10 @@ export class JobManager {
       const report = reportSchema.parse(raw.report)
       const finishedAt = typeof raw.finishedAt === 'number' ? raw.finishedAt : this.now()
       const [video, poster] = await Promise.all([stat(join(dir, VIDEO)), stat(join(dir, POSTER))])
+      const trace = await stat(join(dir, TRACE_FILE)).then(
+        (s) => (s.isFile() ? s.size : 0),
+        () => 0,
+      )
       this.entries.set(jobId, {
         jobId,
         itemId: report.itemId,
@@ -343,7 +355,7 @@ export class JobManager {
         timedOut: false,
         removed: false,
         done: Promise.resolve(),
-        bytes: { video: video.size, poster: poster.size },
+        bytes: { video: video.size, poster: poster.size, ...(trace ? { trace } : {}) },
       })
       return true
     } catch {

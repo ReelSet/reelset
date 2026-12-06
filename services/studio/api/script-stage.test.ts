@@ -2,6 +2,7 @@ import pino from 'pino'
 import { describe, expect, it, vi } from 'vitest'
 import { MaxTokensError } from '../craft/engine/llm'
 import { RecordingMeter } from '../craft/engine/report'
+import { TraceCollector } from '../craft/engine/trace'
 import type { StageCtx } from '../craft/engine/run'
 import { slotPrompts } from '../craft/engine/author'
 import type { LlmRequest } from '../pipeline/deps'
@@ -23,6 +24,7 @@ function ctxFor(over: Partial<StageCtx> = {}, makeLlm?: StageCtx['makeLlm']): St
     assets: { root: '/a', audio: '/a/audio', media: '/a/media', broll: '/a/broll' },
     log,
     meter: new RecordingMeter(1, job.models),
+    trace: new TraceCollector({ job }),
     makeLlm:
       makeLlm ??
       (() => ({
@@ -132,6 +134,27 @@ describe('llmFnFor', () => {
     ])
   })
 
+  it('tells the client which pipeline step each call belongs to', async () => {
+    const labels: (string | undefined)[] = []
+    const llm = llmFnFor(
+      ctxFor({}, () => ({
+        callRole: async (_role, _content, meta) => {
+          labels.push(meta?.label)
+          return {
+            text: 'a',
+            usd: 0,
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            stop: 'end_turn',
+            attempts: 1,
+          }
+        },
+      })),
+    )
+    await llm({ system: 's', user: '1', label: 'studio.plan' })
+    await llm({ system: 's', user: '2', label: 'studio.facts' })
+    expect(labels).toEqual(['studio.plan', 'studio.facts'])
+  })
+
   it('reuses the client for the same system text', async () => {
     const make = vi.fn(() => ({
       callRole: async () => ({
@@ -202,6 +225,57 @@ describe('createScriptStage', () => {
     expect(out.end.name).toBe(fixtureScript().title)
     expect(out.end.subtitle.length).toBeGreaterThan(0)
     expect(out.end.subtitle.length).toBeLessThanOrEqual(100)
+  })
+
+  it('puts the research, the ledger, the plan and the hook in the trace', async () => {
+    const ctx = ctxFor()
+    ctx.job = {
+      ...ctx.job,
+      mentions: [{ source: 'hn' as const, url: 'https://news.ycombinator.com/item?id=1' }],
+    }
+    const p = pipeline([], {
+      runBackground: vi.fn(async (deps: { research: (r: unknown) => Promise<unknown> }) => {
+        await deps.research({
+          itemId: 'item-1',
+          title: 'T',
+          canonicalUrl: 'https://example.com/post',
+          queries: ['what is a lattice'],
+          budget: { maxUsd: 0.05, maxSearches: 1, maxPages: 8, targetChars: 1000 },
+        })
+        return { background: { documents: [], queries: [] } } as never
+      }) as never,
+    })
+    const stage = {
+      evidence: research().evidence,
+      research: vi.fn(async () => ({
+        documents: [{ url: 'https://nist.gov/a', title: 'NIST', text: 'page text' }],
+        warnings: ['slow'],
+        costUsd: 0.01,
+        jobId: 'r-1',
+      })),
+    }
+    await createScriptStage({ research: stage as never, pipeline: p })(ctx)
+    const built = ctx.trace.build()
+    expect(built.research.evidence.requested.map((r) => r.url)).toEqual([
+      'https://example.com/post',
+      'https://news.ycombinator.com/item?id=1',
+    ])
+    expect(built.research.evidence.chunks.map((c) => c.id)).toEqual(['c'])
+    expect(built.research.background).toEqual([
+      {
+        queries: ['what is a lattice'],
+        budget: { maxUsd: 0.05, maxSearches: 1, maxPages: 8, targetChars: 1000 },
+        documents: [
+          { url: 'https://nist.gov/a', title: 'NIST', kind: null, chars: 9, text: 'page text' },
+        ],
+        warnings: ['slow'],
+        costUsd: 0.01,
+        ok: true,
+      },
+    ])
+    expect(built.research.ledger?.facts.length).toBe(fixtureLedger().facts.length)
+    expect(built.plan).toEqual(fixturePlan())
+    expect(built.hook?.chosen).toBe(fixtureHook().chosen.text)
   })
 
   it('hands the job mentions to the research with the item', async () => {

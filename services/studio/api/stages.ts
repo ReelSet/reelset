@@ -16,6 +16,7 @@ import {
   type MediaCtx,
 } from '../craft/engine/images'
 import type { Stages } from '../craft/engine/run'
+import { tapSynth } from '../craft/engine/trace'
 import { runVoiceWithRetry, type SynthFn, type VoiceRetry } from '../craft/engine/voice'
 import type { RenderClient } from './render-client'
 import { hostOf, type ResearchClient } from './research'
@@ -59,17 +60,25 @@ export function createStages(deps: StagesDeps): Stages {
   return {
     script: createScriptStage({ research: deps.research, pipeline: deps.pipeline }),
 
-    voice: (ctx, script) =>
-      runVoiceWithRetry(
+    voice: async (ctx, script) => {
+      const config = ctx.job.profile.voice
+      const out = await runVoiceWithRetry(
         {
           script: script.script,
           references: script.references,
-          config: ctx.job.profile.voice,
+          config,
           audioDir: ctx.assets.audio,
         },
-        { synth: deps.synth, qwen: deps.qwen, logger: ctx.log },
+        {
+          synth: tapSynth(ctx.trace, 'edge', deps.synth),
+          qwen: deps.qwen ? tapSynth(ctx.trace, 'qwen', deps.qwen) : undefined,
+          logger: ctx.log,
+        },
         { signal: ctx.signal, ...deps.voiceRetry },
-      ),
+      )
+      ctx.trace.setVoice(out.timeline, out, config)
+      return out
+    },
 
     images: (ctx) => {
       const profile = ctx.job.profile

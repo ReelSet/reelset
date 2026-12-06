@@ -9,7 +9,8 @@ import { runPlan } from '../pipeline/plan'
 import { runScript } from '../pipeline/script'
 import { STUDIO_LIMITS, type FactLedger } from '../pipeline/shared'
 import { referenceLinksFor } from '../pipeline/speech'
-import type { ResearchClient } from './research'
+import { canonicalSource, type ResearchClient } from './research'
+import type { ResearchFn } from '../pipeline/deps'
 
 const MAX_SUBTITLE = 100
 const MIN_FACTS = 8
@@ -52,11 +53,47 @@ export function llmFnFor(ctx: StageCtx): LlmFn {
     clients.set(req.system, client)
     const role = roleFor(req.label)
     try {
-      const out = await client.callRole(role, req.user)
+      const out = await client.callRole(role, req.user, { label: req.label })
       return { text: out.text, costUsd: out.usd }
     } catch (err) {
       // the script stage retries on this wording with a shorter-answer note
       if (err instanceof MaxTokensError) throw new Error(`${role} stopped at max_tokens`)
+      throw err
+    }
+  }
+}
+
+const DOC_TEXT_MAX = 20_000
+
+/** The concept research as the plan asked for it, with what came back, recorded in the trace. */
+function tracedResearch(ctx: StageCtx, research: ResearchFn): ResearchFn {
+  return async (req) => {
+    try {
+      const reply = await research(req)
+      ctx.trace.addBackground({
+        queries: req.queries,
+        budget: req.budget,
+        documents: (reply?.documents ?? []).map((d) => ({
+          url: d.url,
+          title: d.title,
+          kind: null,
+          chars: d.text.length,
+          text: d.text.slice(0, DOC_TEXT_MAX),
+        })),
+        warnings: reply?.warnings ?? [],
+        costUsd: reply?.costUsd ?? 0,
+        ok: reply !== null,
+      })
+      return reply
+    } catch (err) {
+      ctx.trace.addBackground({
+        queries: req.queries,
+        budget: req.budget,
+        documents: [],
+        warnings: [err instanceof Error ? err.message.slice(0, 300) : 'research failed'],
+        costUsd: 0,
+        ok: false,
+      })
       throw err
     }
   }
@@ -127,12 +164,23 @@ export function createScriptStage(deps: ScriptStageDeps): Stages['script'] {
       mentions: job.mentions,
     })
     if (!evidence) throw new ScriptStageError('no_evidence')
+    ctx.trace.setEvidence(
+      [
+        { source: canonicalSource(job), url: job.canonicalUrl, title: job.title },
+        ...(job.mentions ?? []).map((m) => ({
+          source: m.source,
+          url: m.url,
+          title: m.title ?? null,
+        })),
+      ],
+      evidence.chunks,
+    )
     aborted()
 
     const planned = await p.runPlan(sdeps, { item, evidence }, { style, requireText: true })
     aborted()
     const background = await p.runBackground(
-      { research: deps.research.research, log },
+      { research: tracedResearch(ctx, deps.research.research), log },
       { plan: planned.plan, item },
       BACKGROUND,
     )
@@ -154,12 +202,15 @@ export function createScriptStage(deps: ScriptStageDeps): Stages['script'] {
       return gatedByFacts(err.rule, item.title)
     }
     if (facts.canned) throw new ScriptStageError('canned')
+    ctx.trace.setPlan(facts.plan)
+    ctx.trace.setLedger(facts.ledger)
     aborted()
     const hook = await p.runHook(
       sdeps,
       { plan: facts.plan, ledger: facts.ledger, angle: job.angle },
       { style: 'bold-claim', count: HOOK_CANDIDATES },
     )
+    ctx.trace.setHook(hook.hook.chosen.text, hook.hook.chosen.strategy ?? null)
     aborted()
     const written = await p.runScript(
       sdeps,

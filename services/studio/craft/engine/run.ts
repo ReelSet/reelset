@@ -10,6 +10,7 @@ import type { ImagesOutput } from './images'
 import { createLlm, type Llm, type LlmOptions } from './llm'
 import { BudgetExceededError } from './meter'
 import { RecordingMeter, buildReport, containsPromptText } from './report'
+import { TraceCollector } from './trace'
 import type { VoiceOutput } from './voice'
 
 export const FINAL_VIDEO = join('out', 'final.mp4')
@@ -25,6 +26,14 @@ export type RunJob = StudioCraftJob & {
   scriptPrompts: Record<string, ResolvedPrompt>
 }
 
+export type TracedLlm = {
+  callRole(
+    role: Parameters<Llm['callRole']>[0],
+    content: Parameters<Llm['callRole']>[1],
+    meta?: { label?: string },
+  ): ReturnType<Llm['callRole']>
+}
+
 export type StageCtx = {
   job: RunJob
   jobDir: string
@@ -32,8 +41,13 @@ export type StageCtx = {
   assets: { root: string; audio: string; media: string; broll: string }
   log: Logger
   meter: RecordingMeter
-  /** A model client with this shared system text; every call is metered against the job budget. */
-  makeLlm: (system: string) => Pick<Llm, 'callRole'>
+  /** The run trace: what the stages add to it is what the admin panel shows. */
+  trace: TraceCollector
+  /**
+   * A model client with this shared system text; every call is metered against the job budget
+   * and recorded once in the trace, under the call's `label` when the caller has one.
+   */
+  makeLlm: (system: string) => TracedLlm
   /** The craft prompt rows by slot. */
   slots: ReturnType<typeof slotPrompts>
   /** The script pipeline's prompt rows by name. */
@@ -111,6 +125,9 @@ function reasonFor(stage: string, err: unknown): string {
 
 const clip = (text: string, max = MAX_REASON) => (text.length > max ? text.slice(0, max) : text)
 
+const MAX_TRACE_ERROR = 500
+const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+
 /**
  * Runs one job through the engine stages in their fixed order: script (and its truth gate), voice,
  * images, b-roll, assemble, author (and its gate), render and encode. It never throws: every
@@ -129,6 +146,7 @@ export async function runJob(
     profile: job.profileRef,
   })
   const meter = new RecordingMeter(job.profile.budget.perReelUsd, job.models, () => new Date(now()))
+  const trace = new TraceCollector({ job, now: () => new Date(now()) })
   const promptTexts = [
     ...Object.values(job.prompts).flatMap((p) => (p ? [p.content] : [])),
     ...Object.values(job.scriptPrompts).map((p) => p.content),
@@ -222,8 +240,9 @@ export async function runJob(
     },
     log,
     meter,
-    makeLlm: (system) =>
-      (deps.createLlm ?? createLlm)({
+    trace,
+    makeLlm: (system) => {
+      const llm = (deps.createLlm ?? createLlm)({
         jobId: job.jobId,
         roles: job.profile.roles,
         models: job.models,
@@ -231,7 +250,50 @@ export async function runJob(
         meter,
         env: deps.env,
         logger: log,
-      }),
+      })
+      return {
+        async callRole(role, content, meta) {
+          const model = job.profile.roles[role]?.model ?? role
+          const base = {
+            stage: trace.stage,
+            role,
+            label: meta?.label ?? null,
+            model,
+            apiModel: job.models[model]?.apiModel ?? null,
+            system,
+            content,
+          }
+          const started = Date.now()
+          try {
+            const out = await llm.callRole(role, content)
+            trace.recordCall({
+              ...base,
+              reply: out.text,
+              error: null,
+              usage: out.usage,
+              usd: out.usd,
+              ms: Date.now() - started,
+              attempts: out.attempts,
+              stop: out.stop,
+            })
+            return out
+          } catch (err) {
+            const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+            trace.recordCall({
+              ...base,
+              reply: null,
+              error: clip(detail, MAX_TRACE_ERROR),
+              usage: NO_USAGE,
+              usd: 0,
+              ms: Date.now() - started,
+              attempts: 0,
+              stop: null,
+            })
+            throw err
+          }
+        },
+      }
+    },
     slots,
     scriptPrompts: Object.fromEntries(
       Object.entries(job.scriptPrompts).map(([name, p]) => [name, p.content]),
@@ -268,6 +330,7 @@ export async function runJob(
   let current = 'job'
   const at = async <T>(name: string, fn: () => Promise<T>, ok?: (out: T) => boolean) => {
     current = name
+    trace.stage = name
     return stage(name, fn, ok)
   }
 
@@ -278,6 +341,7 @@ export async function runJob(
       (s) => s.gate.ok,
     )
     warnings.push(...script.gate.warnings)
+    trace.setScript(script.script, script.gate)
     if (!script.gate.ok) {
       gateReasons.push(...script.gate.reasons)
       log.warn({ reasons: script.gate.reasons }, 'script gate stopped the job')
@@ -315,6 +379,7 @@ export async function runJob(
       (a) => a.gate.ok,
     )
     fallbacks = authored.report.fallbacks
+    trace.setFallbacks(fallbacks)
     const max = job.profile.gate.maxFallbackScenes
     const reasons = [...authored.gate.reasons]
     if (authored.gate.fallbackCount > max) {
@@ -344,6 +409,12 @@ export async function runJob(
 
     const built = report()
     if (!built) return finishFailed(['report:unbuildable'])
+    try {
+      const saved = await trace.write(jobDir)
+      log.info({ ...saved, calls: trace.callCount }, 'trace written')
+    } catch (err) {
+      log.warn({ errName: (err as Error)?.name }, 'trace could not be written')
+    }
     log.info({ totalUsd: +built.totalUsd.toFixed(4), bytes: encoded.bytes }, 'job done')
     return {
       state: 'done',

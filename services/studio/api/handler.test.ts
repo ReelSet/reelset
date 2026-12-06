@@ -242,6 +242,31 @@ describe('GET and DELETE /render/<jobId>', () => {
     expect(await poster.text()).toBe('POSTER')
   })
 
+  it('serves the trace of a done job as JSON, behind the token', async () => {
+    const traced: RunFn = async (input) => {
+      const out = await doneRun(input)
+      writeFileSync(join(input.jobDir, 'trace.json'), '{"v":1,"calls":[]}')
+      return out
+    }
+    const { post, call, waitDone } = await start(traced)
+    await post(makeJob())
+    await waitDone()
+    const trace = await call('/render/job-1/trace')
+    expect(trace.status).toBe(200)
+    expect(trace.headers.get('content-type')).toBe('application/json')
+    expect(await trace.json()).toEqual({ v: 1, calls: [] })
+    expect((await call('/render/job-1/trace', { auth: 'Bearer nope' })).status).toBe(401)
+    expect((await call('/render/job-1/trace', { method: 'POST' })).status).toBe(405)
+  })
+
+  it('answers 404 for the trace of a job that has none', async () => {
+    const { post, call, waitDone } = await start()
+    await post(makeJob())
+    await waitDone()
+    expect((await call('/render/job-1/trace')).status).toBe(404)
+    expect((await call('/render/nope/trace')).status).toBe(404)
+  })
+
   it('answers 404 for the video of a job that is not done', async () => {
     const { call, post, waitDone } = await start(async () => ({
       state: 'gated',
