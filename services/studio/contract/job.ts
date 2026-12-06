@@ -19,6 +19,9 @@ export const roleConfigSchema = z.strictObject({
 })
 export type RoleConfig = z.infer<typeof roleConfigSchema>
 
+export const SCRIPT_METHODS = ['simple', 'complex', 'lesson'] as const
+export type ScriptMethod = (typeof SCRIPT_METHODS)[number]
+
 export const craftProfileSchema = z.strictObject({
   kit: z.strictObject({
     version: z.number().int().positive(),
@@ -26,7 +29,10 @@ export const craftProfileSchema = z.strictObject({
     progress: z.boolean(),
     sources: z.enum(['full', 'truncate']),
   }),
-  script: z.strictObject({ style: z.enum(['educational', 'news']) }),
+  script: z.strictObject({
+    style: z.enum(['educational', 'news']),
+    method: z.enum(SCRIPT_METHODS).optional(),
+  }),
   roles: z.strictObject({
     planner: roleConfigSchema,
     writer: roleConfigSchema,

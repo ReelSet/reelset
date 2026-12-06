@@ -67,7 +67,9 @@ export {
   CRAFT_SLOT_KINDS,
   CRAFT_SUPPORTED_KIT_VERSIONS,
   CRAFT_VISION_ROLES,
+  DEFAULT_SCRIPT_METHOD,
   MAX_CRAFT_ENCODE_BYTES,
+  SCRIPT_METHODS,
   STUDIO_PROMPT_KINDS,
   STUDIO_PROMPT_NAME_RE,
   craftProfileSchema,
@@ -87,6 +89,7 @@ export {
   type ResolvedPrompt,
   type ResolvedPrompts,
   type RoleConfig,
+  type ScriptMethod,
   type StudioPromptKind,
 } from './domain/craft-profile'
 export {

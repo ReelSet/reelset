@@ -7,8 +7,9 @@ import { hookSentences, runHook } from '../pipeline/hook'
 import { runBackground } from '../pipeline/background'
 import { runPlan } from '../pipeline/plan'
 import { runScript } from '../pipeline/script'
-import { STUDIO_LIMITS, type FactLedger } from '../pipeline/shared'
+import { STUDIO_LIMITS, type FactLedger, type NewsEvidence } from '../pipeline/shared'
 import { referenceLinksFor } from '../pipeline/speech'
+import { runStory, storyDocuments, type StoryMethod } from '../pipeline/story'
 import { canonicalSource, type ResearchClient } from './research'
 import type { ResearchFn } from '../pipeline/deps'
 
@@ -16,7 +17,14 @@ const MAX_SUBTITLE = 100
 const MIN_FACTS = 8
 const HOOK_CANDIDATES = 8
 const BACKGROUND = { maxPages: 8, dumpChars: 120_000 }
-const WRITER_LABELS = new Set(['studio.script', 'studio.critic.rewrite'])
+const WRITER_LABELS = new Set([
+  'studio.script',
+  'studio.critic.rewrite',
+  'studio.simple',
+  'studio.complex.write',
+  'studio.complex.retention',
+  'studio.story.repair',
+])
 
 /** The functions the script stage drives, so a test can stand in for the model-heavy ones. */
 export type ScriptPipeline = {
@@ -26,9 +34,18 @@ export type ScriptPipeline = {
   runHook: typeof runHook
   runScript: typeof runScript
   reviewForProd: typeof reviewForProd
+  runStory: typeof runStory
 }
 
-const REAL: ScriptPipeline = { runPlan, runBackground, runFacts, runHook, runScript, reviewForProd }
+const REAL: ScriptPipeline = {
+  runPlan,
+  runBackground,
+  runFacts,
+  runHook,
+  runScript,
+  reviewForProd,
+  runStory,
+}
 
 export class ScriptStageError extends Error {
   constructor(readonly code: 'no_evidence' | 'canned') {
@@ -136,21 +153,63 @@ function gatedByFacts(rule: string, title: string): ScriptResult {
   }
 }
 
+/** The simple and complex methods: every scraped page in, a cited story out. No plan, no critic gate. */
+async function storyStage(
+  ctx: StageCtx,
+  p: ScriptPipeline,
+  sdeps: StageDeps,
+  method: StoryMethod,
+  evidence: NewsEvidence,
+): Promise<ScriptResult> {
+  const { job } = ctx
+  const docs = storyDocuments(evidence, job)
+  if (docs.length === 0) throw new ScriptStageError('no_evidence')
+  const run = await p.runStory(sdeps, { method, title: job.title, docs })
+  ctx.trace.setPlan({ method, ...run.notes })
+  ctx.trace.setLedger(run.ledger)
+  ctx.trace.setHook(run.hook, method)
+  const { script, ledger } = run
+  const referenceLinks = referenceLinksFor(script, ledger)
+  const result: ScriptResult = {
+    script,
+    references: referenceLinks.map(({ host, title }) => ({ host, title })),
+    referenceLinks,
+    urls: new Map(ledger.documents.map((d) => [d.title.trim() || d.url, d.url])),
+    facts: factsText(ledger),
+    end: { name: script.title, subtitle: subtitleOf(run.hook) },
+    gate: { ok: true, reasons: [], warnings: run.warnings },
+  }
+  sdeps.log.info(
+    {
+      method,
+      docs: docs.length,
+      scenes: script.scenes.length,
+      facts: ledger.facts.length,
+      attempts: run.attempts,
+      warnings: run.warnings,
+    },
+    'script stage done',
+  )
+  return result
+}
+
 export type ScriptStageDeps = {
   research: Pick<ResearchClient, 'research' | 'evidence'>
   pipeline?: ScriptPipeline
 }
 
 /**
- * Research, plan, background, facts, hook, script, then the prod critic and the truth gate. The
- * stage never throws for a script that fails the gate: it returns the gate's reasons.
+ * The profile's script method picks the path. `lesson`: research, plan, background, facts, hook,
+ * script, then the prod critic and the truth gate; it never throws for a script that fails the
+ * gate, it returns the gate's reasons. `simple` and `complex`: see storyStage.
  */
 export function createScriptStage(deps: ScriptStageDeps): Stages['script'] {
   const p = deps.pipeline ?? REAL
   return async (ctx) => {
     const { job } = ctx
     const style = job.profile.script.style
-    const log = ctx.log.child({ stage: 'script' })
+    const method = job.profile.script.method ?? 'lesson'
+    const log = ctx.log.child({ stage: 'script', method })
     const sdeps: StageDeps = { llm: llmFnFor(ctx), prompts: ctx.scriptPrompts, log }
     const aborted = () => {
       if (ctx.signal.aborted) throw new Error('the job was aborted')
@@ -176,6 +235,7 @@ export function createScriptStage(deps: ScriptStageDeps): Stages['script'] {
       evidence.chunks,
     )
     aborted()
+    if (method !== 'lesson') return storyStage(ctx, p, sdeps, method, evidence)
 
     const planned = await p.runPlan(sdeps, { item, evidence }, { style, requireText: true })
     aborted()

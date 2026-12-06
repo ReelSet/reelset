@@ -87,6 +87,19 @@ function pipeline(order: string[], over: Partial<ScriptPipeline> = {}): ScriptPi
         gate: { ok: true, reasons: [], warnings: ['grade-6'], citationProblems: 0 },
       } as never
     }),
+    runStory: vi.fn(async (_deps, input) => {
+      order.push(`story:${input.method}`)
+      return {
+        method: input.method,
+        script,
+        ledger,
+        hook: 'The opening line. And more.',
+        attempts: 1,
+        costUsd: 0.01,
+        warnings: ['story-length'],
+        notes: { angle: { name: 'a' } },
+      }
+    }),
     ...over,
   }
 }
@@ -106,6 +119,16 @@ describe('roleFor', () => {
     expect(roleFor('studio.facts')).toBe('planner')
     expect(roleFor('studio.hook')).toBe('planner')
     expect(roleFor('studio.critic.score')).toBe('planner')
+  })
+
+  it('sends the story writes to the writer and the steering steps to the planner', () => {
+    expect(roleFor('studio.simple')).toBe('writer')
+    expect(roleFor('studio.complex.write')).toBe('writer')
+    expect(roleFor('studio.complex.retention')).toBe('writer')
+    expect(roleFor('studio.story.repair')).toBe('writer')
+    expect(roleFor('studio.complex.angles')).toBe('planner')
+    expect(roleFor('studio.complex.hooks')).toBe('planner')
+    expect(roleFor('studio.complex.factcheck')).toBe('planner')
   })
 })
 
@@ -182,6 +205,70 @@ describe('llmFnFor', () => {
     await expect(llm({ system: 's', user: 'u', label: 'studio.script' })).rejects.toThrow(
       /max_tokens/,
     )
+  })
+})
+
+describe('createScriptStage script methods', () => {
+  const storyEvidence = {
+    chunks: [
+      { id: 'item-1:story', source: 'news', text: 'saved item text' },
+      {
+        id: 'c1',
+        source: 'news',
+        label: 'article',
+        sourceUrl: 'https://news.example/a',
+        text: '[article, news.example] A story (source: https://news.example/a)\nbody',
+      },
+    ],
+    promptChunkIds: [],
+  }
+
+  function withMethod(method: 'simple' | 'complex' | 'lesson' | undefined): StageCtx {
+    const ctx = ctxFor()
+    if (method) ctx.job.profile.script.method = method
+    else delete ctx.job.profile.script.method
+    return ctx
+  }
+
+  it.each(['simple', 'complex'] as const)(
+    'the %s method writes from the scraped sources and skips the lesson pipeline',
+    async (method) => {
+      const order: string[] = []
+      const p = pipeline(order)
+      const ctx = withMethod(method)
+      const out = await createScriptStage({ research: research(storyEvidence), pipeline: p })(ctx)
+      expect(order).toEqual([`story:${method}`])
+      const input = vi.mocked(p.runStory).mock.calls[0]![1]
+      expect(input.docs.map((d) => d.url)).toEqual([
+        'https://example.com/post',
+        'https://news.example/a',
+      ])
+      expect(out.gate).toEqual({ ok: true, reasons: [], warnings: ['story-length'] })
+      expect(out.end.subtitle).toBe('The opening line.')
+      expect(out.facts).toContain('## News facts')
+      expect(ctx.trace.build().hook).toEqual({
+        chosen: 'The opening line. And more.',
+        strategy: method,
+      })
+      expect(ctx.trace.build().plan).toEqual({ method, angle: { name: 'a' } })
+    },
+  )
+
+  it('keeps the lesson pipeline when the profile names no method', async () => {
+    const order: string[] = []
+    await createScriptStage({ research: research(), pipeline: pipeline(order) })(
+      withMethod(undefined),
+    )
+    expect(order).toEqual(['plan', 'background', 'facts', 'hook', 'script', 'review'])
+  })
+
+  it('stops with no_evidence when there is no source to write from', async () => {
+    const p = pipeline([])
+    await expect(
+      createScriptStage({ research: research({ chunks: [], promptChunkIds: [] }), pipeline: p })(
+        withMethod('simple'),
+      ),
+    ).rejects.toThrow(/no_evidence/)
   })
 })
 

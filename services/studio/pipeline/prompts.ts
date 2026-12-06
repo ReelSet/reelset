@@ -136,6 +136,24 @@ export const PROMPT_CATALOG = {
   'studio.critic.computedBlock': ['verdicts'],
   'studio.critic.rewriteRejected': ['problems'],
   'studio.critic.scoreRetry': ['base', 'problem'],
+
+  'studio.story.format': ['minScenes', 'maxScenes', 'minWords', 'maxWords', 'seconds', 'poses'],
+  'studio.story.source': ['n', 'title', 'url', 'text'],
+  'studio.story.repair': ['task', 'previous', 'problems'],
+
+  'studio.simple.system': [],
+  'studio.simple.task': ['title', 'sources'],
+
+  'studio.complex.angles.system': [],
+  'studio.complex.angles.task': ['title', 'sources'],
+  'studio.complex.hooks.system': [],
+  'studio.complex.hooks.task': ['angle', 'sources'],
+  'studio.complex.write.system': [],
+  'studio.complex.write.task': ['hook', 'angle', 'sources'],
+  'studio.complex.retention.system': [],
+  'studio.complex.retention.task': ['script', 'sources'],
+  'studio.complex.factcheck.system': [],
+  'studio.complex.factcheck.task': ['script', 'sources'],
 } as const satisfies Record<string, readonly string[]>
 
 export type PromptName = keyof typeof PROMPT_CATALOG

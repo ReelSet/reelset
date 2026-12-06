@@ -73,6 +73,15 @@ const roleSchema = z.strictObject({
 })
 export type RoleConfig = z.infer<typeof roleSchema>
 
+/**
+ * How the box writes the script. `lesson` is the original teaching pipeline (plan, research, facts,
+ * hooks, critic); `simple` is one call over the scraped sources; `complex` adds angle, hook,
+ * retention and fact-check passes. A profile without a method keeps `lesson`.
+ */
+export const SCRIPT_METHODS = ['simple', 'complex', 'lesson'] as const
+export type ScriptMethod = (typeof SCRIPT_METHODS)[number]
+export const DEFAULT_SCRIPT_METHOD: ScriptMethod = 'lesson'
+
 export const craftProfileSchema = z.strictObject({
   kit: z.strictObject({
     version: z.number().int().positive(),
@@ -80,7 +89,10 @@ export const craftProfileSchema = z.strictObject({
     progress: z.boolean(),
     sources: z.enum(['full', 'truncate']),
   }),
-  script: z.strictObject({ style: z.enum(['educational', 'news']) }),
+  script: z.strictObject({
+    style: z.enum(['educational', 'news']),
+    method: z.enum(SCRIPT_METHODS).optional(),
+  }),
   roles: z.strictObject({
     planner: roleSchema,
     writer: roleSchema,

@@ -71,6 +71,9 @@ const good: [string, (p: Json) => void][] = [
     },
   ],
   ['no imageCaption role', (p) => delete p.roles.imageCaption],
+  ['the simple script method', (p) => (p.script.method = 'simple')],
+  ['the complex script method', (p) => (p.script.method = 'complex')],
+  ['the lesson script method', (p) => (p.script.method = 'lesson')],
   [
     'news style, full sources, prod captions',
     (p) => {
@@ -119,6 +122,7 @@ const bad: [string, (p: Json) => void][] = [
   ['a fractional kit version', (p) => (p.kit.version = 1.5)],
   ['a string kit version', (p) => (p.kit.version = '1')],
   ['an unknown caption mode', (p) => (p.kit.captions = 'neon')],
+  ['an unknown script method', (p) => (p.script.method = 'viral')],
   ['a missing fixer role', (p) => delete p.roles.fixer],
   ['an unknown thinking mode', (p) => (p.roles.planner.thinking = 'max')],
   ['zero concurrency', (p) => (p.stages.concurrency = 0)],
