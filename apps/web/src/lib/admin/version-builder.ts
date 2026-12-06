@@ -1,10 +1,4 @@
-import {
-  DEFAULT_SCRIPT_METHOD,
-  SCRIPT_METHODS,
-  type CraftProfileConfig,
-  type ModelPrice,
-  type ScriptMethod,
-} from '@reelset/core'
+import type { CraftProfileConfig, ModelPrice, ScriptMethod } from '@reelset/core'
 import { z } from 'zod'
 
 export const SCRIPT_ROLES = ['planner', 'writer', 'fixer'] as const
@@ -31,6 +25,14 @@ const MODEL_LABELS: Record<string, { name: string; hint: string }> = {
   'claude-haiku-5-5': { name: 'Claude Haiku 5.5', hint: 'fast and cheap' },
   'claude-opus-5-5': { name: 'Claude Opus 5.5', hint: 'most capable, priciest' },
 }
+
+// the form is a client component: a value import from @reelset/core would pull pg into the bundle
+export const SCRIPT_METHODS = [
+  'simple',
+  'complex',
+  'lesson',
+] as const satisfies readonly ScriptMethod[]
+const DEFAULT_SCRIPT_METHOD: ScriptMethod = 'lesson'
 
 export const SCRIPT_METHOD_LABELS: Record<ScriptMethod, { name: string; hint: string }> = {
   simple: {

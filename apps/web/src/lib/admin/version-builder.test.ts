@@ -1,9 +1,15 @@
-import { craftProfileSchema, type CraftProfileConfig } from '@reelset/core'
+import {
+  DEFAULT_SCRIPT_METHOD,
+  SCRIPT_METHODS as CORE_SCRIPT_METHODS,
+  craftProfileSchema,
+  type CraftProfileConfig,
+} from '@reelset/core'
 import { describe, expect, it } from 'vitest'
 import {
   buildVersionConfig,
   builderInputSchema,
   chooseRoles,
+  SCRIPT_METHODS,
   defaultScriptMethod,
   scriptMethodOf,
   estimateReelUsd,
@@ -261,6 +267,11 @@ describe('builder input', () => {
 })
 
 describe('script method', () => {
+  it('lists the same methods and default as core', () => {
+    expect([...SCRIPT_METHODS]).toEqual([...CORE_SCRIPT_METHODS])
+    expect(scriptMethodOf({ script: { style: 'news' } })).toBe(DEFAULT_SCRIPT_METHOD)
+  })
+
   it('reads a version saved before methods existed as the lesson pipeline', () => {
     expect(scriptMethodOf(baseProfile())).toBe('lesson')
     expect(scriptMethodOf({ script: { style: 'news', method: 'complex' } })).toBe('complex')
