@@ -11,7 +11,10 @@
     { "tag": "v1", "new_sqlite_classes": ["ReelContainer"] },
     { "tag": "v2", "deleted_classes": ["ReelContainer"] },
   ],
-  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "reelset-media" }],
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "reelset-media" },
+    { "binding": "TRACES", "bucket_name": "reelset-traces" },
+  ],
   "ai": { "binding": "AI" },
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "cf0f4b14f2394a58a23e8241137c45a4" }],
   "queues": {

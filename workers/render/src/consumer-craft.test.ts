@@ -24,7 +24,7 @@ import {
 } from './craft-testing'
 import type { StudioJob, StudioState } from './craft'
 import { RenderJobError } from './errors'
-import { posterKeyFor, videoKeyFor } from './keys'
+import { posterKeyFor, traceKeyFor, videoKeyFor } from './keys'
 import {
   FakeContainer,
   FakeMedia,
@@ -64,6 +64,7 @@ type SetupOptions = {
   store?: FakeStore
   container?: FakeContainer
   media?: FakeMedia
+  traces?: FakeMedia
   craft?: Partial<NonNullable<ConsumerDeps['craft']>>
   resolved?: Parameters<typeof craftDeps>[2]
   log?: ConsumerDeps['log']
@@ -85,6 +86,7 @@ function setup(opts: SetupOptions = {}) {
     store,
     box: container,
     media: media as unknown as ConsumerDeps['media'],
+    ...(opts.traces ? { traces: opts.traces as unknown as ConsumerDeps['traces'] } : {}),
     transition: rec.transition,
     spend: rec.spend,
     voice: VOICE,
@@ -1610,5 +1612,111 @@ describe('studio-craft spend of an attempt the box never reported', () => {
     expect(await processRenderJob(deps, checkIn(60), 1)).toEqual(nextAttempt(2))
     expect(firstRetry(store)).toBe('timeout')
     expect(rec.spends).toEqual([])
+  })
+})
+
+describe('studio-craft run trace', () => {
+  const TRACE_TEXT = JSON.stringify({
+    v: 1,
+    calls: [{ user: PROMPT_SENTINEL, reply: 'script text' }],
+  })
+
+  async function traced(
+    tweak: (studio: FakeStudio) => void = () => {},
+    over: { traces?: FakeMedia | null; log?: ConsumerDeps['log'] } = {},
+  ) {
+    const studio = new FakeStudio()
+    studio.state_ = doneState()
+    studio.traceText = TRACE_TEXT
+    tweak(studio)
+    const store = new FakeStore()
+    const started = new Date('2026-12-05T10:00:00Z')
+    const key = await seedRunning(store, started)
+    const traces = over.traces === null ? undefined : (over.traces ?? new FakeMedia())
+    const ctx = setup({
+      studio,
+      store,
+      ...(traces ? { traces } : {}),
+      ...(over.log ? { log: over.log } : {}),
+      now: started.getTime() + 8 * 60_000,
+    })
+    return { ...ctx, studio, traces, key }
+  }
+
+  it('copies the trace into the traces bucket and records only its key on the render', async () => {
+    const { deps, studio, store, media, traces, key } = await traced()
+    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual({ action: 'ack' })
+    const traceKey = traceKeyFor(ITEM_ID, key)
+    expect(traces!.puts.map((p) => [p.key, p.contentType, p.bytes])).toEqual([
+      [traceKey, 'application/json', new TextEncoder().encode(TRACE_TEXT).byteLength],
+    ])
+    expect(media.puts.map((p) => p.key)).not.toContain(traceKey)
+    expect(media.puts.some((p) => p.key.startsWith('traces/'))).toBe(false)
+    expect(studio.calls).toEqual(['state', 'download:video', 'download:poster', 'trace', 'remove'])
+    const meta = store.renders.get(key)!.done!.pipelineMeta!
+    expect(meta.traceKey).toBe(traceKey)
+    const stored = JSON.stringify(meta)
+    expect(stored).not.toContain(PROMPT_SENTINEL)
+    expect(stored).not.toContain('script text')
+  })
+
+  it('still ships the reel when the traces bucket refuses the upload', async () => {
+    const traces = new FakeMedia()
+    traces.failPuts = true
+    const { deps, store, key, rec } = await traced(() => {}, { traces })
+    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual({ action: 'ack' })
+    const done = store.renders.get(key)!.done!
+    expect(done.pipelineMeta).not.toHaveProperty('traceKey')
+    expect(rec.transitions.map((t) => t.to)).toEqual(['voiced', 'rendered'])
+  })
+
+  it('still ships the reel when the box cannot serve the trace', async () => {
+    const { deps, store, key, traces } = await traced((studio) => {
+      studio.traceError = new RenderJobError('container_unreachable', 'down')
+    })
+    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual({ action: 'ack' })
+    expect(store.renders.get(key)!.done!.pipelineMeta).not.toHaveProperty('traceKey')
+    expect(traces!.puts).toEqual([])
+  })
+
+  it('keeps no pointer when the box has no trace (an older box)', async () => {
+    const { deps, store, key, traces } = await traced((studio) => {
+      studio.traceText = null
+    })
+    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual({ action: 'ack' })
+    expect(store.renders.get(key)!.done!.pipelineMeta).not.toHaveProperty('traceKey')
+    expect(traces!.puts).toEqual([])
+  })
+
+  it('does not even ask the box when no traces bucket is bound', async () => {
+    const { deps, studio, store, key } = await traced(() => {}, { traces: null })
+    expect(await processRenderJob(deps, checkIn(10), 1)).toEqual({ action: 'ack' })
+    expect(studio.calls).not.toContain('trace')
+    expect(store.renders.get(key)!.done!.pipelineMeta).not.toHaveProperty('traceKey')
+  })
+
+  it('refuses a file that is not a trace, and one over the size limit', async () => {
+    const notTrace = await traced((studio) => {
+      studio.traceText = '<html>not json</html>'
+    })
+    await processRenderJob(notTrace.deps, checkIn(10), 1)
+    expect(notTrace.traces!.puts).toEqual([])
+
+    const big = await traced((studio) => {
+      studio.traceLengthHeader = 50 * MB
+    })
+    await processRenderJob(big.deps, checkIn(10), 1)
+    expect(big.traces!.puts).toEqual([])
+    expect(big.store.renders.get(big.key)!.done!.pipelineMeta).not.toHaveProperty('traceKey')
+  })
+
+  it('logs the key and size of the trace, never its text', async () => {
+    const { log, lines } = recordingLog()
+    const { deps } = await traced(() => {}, { log })
+    await processRenderJob(deps, checkIn(10), 1)
+    const text = lines.join('\n')
+    expect(text).toContain('run trace saved')
+    expect(text).not.toContain(PROMPT_SENTINEL)
+    expect(text).not.toContain('script text')
   })
 })

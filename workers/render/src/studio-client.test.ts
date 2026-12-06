@@ -104,6 +104,24 @@ describe('createStudioClient', () => {
     })
   })
 
+  it('fetches the trace of a job, and reads a 404 as no trace', async () => {
+    const found = harness(() => new Response('{"v":1}', { headers: { 'content-length': '7' } }))
+    const asset = await found.client.trace('rabc')
+    expect(found.calls[0]).toMatchObject({
+      url: 'https://studio.example.test/render/rabc/trace',
+      method: 'GET',
+    })
+    expect(found.calls[0]!.headers.get('authorization')).toBe(`Bearer ${TOKEN}`)
+    expect(asset?.contentLength).toBe(7)
+    expect(await new Response(asset!.body).text()).toBe('{"v":1}')
+
+    const missing = harness(() => Response.json({ error: 'not_found' }, { status: 404 }))
+    await expect(missing.client.trace('rabc')).resolves.toBeNull()
+
+    const down = harness(() => new Response('x', { status: 502 }))
+    await expect(down.client.trace('rabc')).rejects.toMatchObject({ code: 'container_unreachable' })
+  })
+
   it('hands back the download as a stream with its length', async () => {
     const { client, calls } = harness(
       () => new Response(new Uint8Array(1234), { headers: { 'content-length': '1234' } }),

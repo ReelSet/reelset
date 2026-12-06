@@ -162,6 +162,10 @@ export class FakeStudio implements StudioClient {
   videoLengthHeader: number | null = 1000
   posterBytes = 50
   failVideoDownload: RenderJobError | null = null
+  /** The trace file the box serves; null means it kept none (404). */
+  traceText: string | null = null
+  traceError: RenderJobError | null = null
+  traceLengthHeader: number | null | undefined = undefined
 
   async submit(job: StudioJob) {
     this.calls.push('submit')
@@ -181,6 +185,22 @@ export class FakeStudio implements StudioClient {
       return { body: chunkedStream(this.videoBytes), contentLength: this.videoLengthHeader }
     }
     return { body: chunkedStream(this.posterBytes), contentLength: this.posterBytes }
+  }
+  async trace() {
+    this.calls.push('trace')
+    if (this.traceError) throw this.traceError
+    if (this.traceText === null) return null
+    const bytes = new TextEncoder().encode(this.traceText)
+    return {
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes)
+          controller.close()
+        },
+      }),
+      contentLength:
+        this.traceLengthHeader === undefined ? bytes.byteLength : this.traceLengthHeader,
+    }
   }
   async remove() {
     this.calls.push('remove')

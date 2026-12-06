@@ -463,10 +463,13 @@ export function pipelineMeta(
     profile?: string
     attempts?: readonly CraftAttemptRecord[]
     earlier?: readonly CraftAttemptRecord[]
+    /** Where the run trace sits in the private traces bucket: a pointer, never the trace. */
+    traceKey?: string
   } = {},
 ): Record<string, unknown> {
   const meta: Record<string, unknown> = { pipeline: CRAFT_PIPELINE }
   if (extra.profile) meta.profile = extra.profile
+  if (extra.traceKey) meta.traceKey = extra.traceKey
   if (report) {
     const sum = (pick: (row: StudioReport['llm'][number]) => number) =>
       report.llm.reduce((total, row) => total + pick(row), 0)

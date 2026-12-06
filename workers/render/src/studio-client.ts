@@ -12,6 +12,8 @@ export type StudioClient = {
   submit(job: StudioJob): Promise<{ state: 'running' }>
   state(jobId: string): Promise<StudioState>
   download(jobId: string, asset: 'video' | 'poster'): Promise<DownloadedAsset>
+  /** The run trace the box kept next to the video, or null when it kept none (an older box). */
+  trace(jobId: string): Promise<DownloadedAsset | null>
   remove(jobId: string): Promise<void>
 }
 
@@ -139,6 +141,17 @@ export function createStudioClient(
       if (!res.ok) throw await failure(res, `download ${asset}`)
       if (!res.body) {
         throw new RenderJobError('bad_container_response', `download ${asset} had no body`)
+      }
+      return { body: res.body, contentLength: parseContentLength(res.headers) }
+    },
+
+    async trace(jobId) {
+      const id = encodeURIComponent(jobId)
+      const res = await call(`/render/${id}/trace`, {}, DOWNLOAD_TIMEOUT_MS, id)
+      if (res.status === 404) return null
+      if (!res.ok) throw await failure(res, 'download trace')
+      if (!res.body) {
+        throw new RenderJobError('bad_container_response', 'download trace had no body')
       }
       return { body: res.body, contentLength: parseContentLength(res.headers) }
     },

@@ -4,6 +4,8 @@ import type { IgRunMessage } from './instagram/routes'
 export type Env = {
   HYPERDRIVE: Hyperdrive
   MEDIA: R2Bucket
+  /** Private bucket for run traces: prompt and script text, admin eyes only. Never the public media one. */
+  TRACES?: R2Bucket
   BOX_URLS: string
   RENDER_BOX_TOKEN?: string
   STUDIO_BOX_URL?: string

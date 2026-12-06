@@ -69,6 +69,7 @@ import {
   studioWaitDelaySeconds,
 } from './pipeline'
 import { putStreamed } from './stream'
+import { TRACE_MAX_BYTES } from '../../../services/studio/contract/trace'
 import { RenderJobError, isBusyCode } from './errors'
 import {
   MAX_NARRATION_SECONDS,
@@ -85,7 +86,14 @@ import {
   type Narration,
 } from './tts'
 import type { BrollPick } from './pexels'
-import { containerJobId, craftJobId, posterKeyFor, thumbKeyFor, videoKeyFor } from './keys'
+import {
+  containerJobId,
+  craftJobId,
+  posterKeyFor,
+  thumbKeyFor,
+  traceKeyFor,
+  videoKeyFor,
+} from './keys'
 import {
   classifyFailure,
   collectImageUrls,
@@ -130,6 +138,8 @@ export type ConsumerDeps = {
   store: RenderStore
   box: ContainerFetcher
   media: Pick<R2Bucket, 'put'> & NarrationCache
+  /** Private bucket for run traces; without it traces are not kept and renders go on as before. */
+  traces?: Pick<R2Bucket, 'put'>
   transition: (input: TransitionInput) => Promise<void>
   spend: (input: SpendInput) => Promise<void>
   voice: string
@@ -1107,6 +1117,7 @@ async function finishCraft(ctx: CraftCtx, state: StudioState): Promise<JobResult
     throw err
   }
   log.info({ videoKey, posterKey, bytes }, 'uploaded to r2')
+  const traceKey = await saveTrace(ctx)
 
   await deps.store.markDone(key, {
     videoKey,
@@ -1120,6 +1131,7 @@ async function finishCraft(ctx: CraftCtx, state: StudioState): Promise<JobResult
     pipelineMeta: pipelineMeta(report, {
       attempts: ctx.history.attempts,
       earlier: ctx.history.earlier,
+      ...(traceKey ? { traceKey } : {}),
     }),
   })
   await client.remove(jobId)
@@ -1143,6 +1155,49 @@ async function finishCraft(ctx: CraftCtx, state: StudioState): Promise<JobResult
     'craft render job done',
   )
   return { action: 'ack' }
+}
+
+/**
+ * Copies the box's run trace into the private traces bucket and returns its key. A trace is for
+ * admins' eyes, so any problem here is logged and skipped: it never fails a render.
+ */
+async function saveTrace(ctx: CraftCtx): Promise<string | null> {
+  const { deps, item, key, log, jobId } = ctx
+  if (!deps.traces) {
+    log.warn('no traces bucket is bound, the run trace is not kept')
+    return null
+  }
+  try {
+    const trace = await deps.craft!.client!.trace(jobId)
+    if (!trace) {
+      log.info('the box kept no run trace for this job')
+      return null
+    }
+    if (trace.contentLength !== null && trace.contentLength > TRACE_MAX_BYTES) {
+      log.warn({ bytes: trace.contentLength }, 'run trace over the size limit, not kept')
+      return null
+    }
+    const body = await new Response(trace.body).arrayBuffer()
+    if (body.byteLength > TRACE_MAX_BYTES) {
+      log.warn({ bytes: body.byteLength }, 'run trace over the size limit, not kept')
+      return null
+    }
+    const head = new TextDecoder().decode(new Uint8Array(body, 0, Math.min(body.byteLength, 8)))
+    if (!head.startsWith('{"v":')) {
+      log.warn({ bytes: body.byteLength }, 'run trace is not a trace file, not kept')
+      return null
+    }
+    const traceKey = traceKeyFor(item.id, key)
+    await deps.traces.put(traceKey, body, {
+      httpMetadata: { contentType: 'application/json', cacheControl: 'private, no-store' },
+      customMetadata: { itemId: item.id, renderKey: key },
+    })
+    log.info({ traceKey, bytes: body.byteLength }, 'run trace saved')
+    return traceKey
+  } catch (err) {
+    log.warn(errorFields(err), 'run trace not saved (non-fatal)')
+    return null
+  }
 }
 
 async function recordCraftSpend(

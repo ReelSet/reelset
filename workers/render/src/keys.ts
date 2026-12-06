@@ -12,6 +12,13 @@ export function thumbKeyFor(itemId: string, renderKey: string): string {
   return `${REELS_PREFIX}${itemId}/${renderKey}.thumb.webp`
 }
 
+export const TRACES_PREFIX = 'traces/'
+
+/** The run trace of one render, in the private traces bucket (never the public media one). */
+export function traceKeyFor(itemId: string, renderKey: string): string {
+  return `${TRACES_PREFIX}${itemId}/${renderKey}.json`
+}
+
 const VIDEO_KEY_PATTERN = new RegExp(`^${REELS_PREFIX}([^/]+)/([^/]+)\\.mp4$`)
 
 // Poster of the same render as a videoKeyFor key; null for any key not built by videoKeyFor.

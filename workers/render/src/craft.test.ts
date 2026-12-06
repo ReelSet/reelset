@@ -134,6 +134,12 @@ describe('the worker payload matches the box contract', () => {
     expect(JSON.stringify(parsed)).not.toContain(PROMPT_SENTINEL)
     expect(JSON.stringify(pipelineMeta(parsed.report))).not.toContain(PROMPT_SENTINEL)
   })
+
+  it('carries the trace pointer as a key and nothing else', () => {
+    const meta = pipelineMeta(makeReport(), { traceKey: 'traces/i/k.json' })
+    expect(meta.traceKey).toBe('traces/i/k.json')
+    expect(pipelineMeta(makeReport())).not.toHaveProperty('traceKey')
+  })
 })
 
 describe('the box accepts what the worker builds', () => {

@@ -148,6 +148,7 @@ export default {
         store: createRenderStore(db, log),
         box: boxFor(env, log),
         media: env.MEDIA,
+        traces: env.TRACES,
         transition: async (input: Parameters<typeof transitionItem>[1]) => {
           await transitionItem(db, input, log)
           if (input.to === 'rendered' || input.to === 'failed') {
