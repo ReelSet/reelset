@@ -1,5 +1,6 @@
 import type { CraftProfileConfig, ReelPipelineId } from '@reelset/core'
 import { fmtBytes } from './format'
+import { SCRIPT_METHOD_LABELS, scriptMethodOf } from './version-builder'
 
 export const fmtMoney = (usd: number) => `$${usd.toFixed(2)}`
 
@@ -24,6 +25,9 @@ const ROLE_LABELS: Record<(typeof ROLE_ORDER)[number], string> = {
 const STYLE_LABELS: Record<string, string> = { educational: 'Educational', news: 'News' }
 
 const engineLabel = (engine: string) => VOICE_ENGINE_LABELS[engine] ?? engine
+
+const methodLabel = (config: Pick<CraftProfileConfig, 'script'>) =>
+  SCRIPT_METHOD_LABELS[scriptMethodOf(config)].name
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
@@ -58,6 +62,7 @@ function gateText(gate: CraftProfileConfig['gate']): string {
 /** Plain-words recipe of a profile: names, models, numbers; never prompt text or pins. */
 export function describeRecipe(config: CraftProfileConfig): RecipeItem[] {
   return [
+    { label: 'Script', value: methodLabel(config) },
     { label: 'Voice', value: voiceText(config.voice) },
     { label: 'Style', value: STYLE_LABELS[config.script.style] ?? config.script.style },
     { label: 'Models', value: modelsText(config.roles) },
@@ -74,6 +79,7 @@ export function describeRecipe(config: CraftProfileConfig): RecipeItem[] {
 /** One line for a version row, enough to tell two versions apart. */
 export function recipeSummary(config: CraftProfileConfig): string {
   return [
+    `${methodLabel(config)} script`,
     engineLabel(config.voice.engine),
     `CRF ${config.encode.crf}`,
     `${config.roles.writer.model} writes`,

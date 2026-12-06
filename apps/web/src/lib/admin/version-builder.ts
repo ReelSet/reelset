@@ -1,4 +1,10 @@
-import type { CraftProfileConfig, ModelPrice } from '@reelset/core'
+import {
+  DEFAULT_SCRIPT_METHOD,
+  SCRIPT_METHODS,
+  type CraftProfileConfig,
+  type ModelPrice,
+  type ScriptMethod,
+} from '@reelset/core'
 import { z } from 'zod'
 
 export const SCRIPT_ROLES = ['planner', 'writer', 'fixer'] as const
@@ -26,6 +32,31 @@ const MODEL_LABELS: Record<string, { name: string; hint: string }> = {
   'claude-opus-5-5': { name: 'Claude Opus 5.5', hint: 'most capable, priciest' },
 }
 
+export const SCRIPT_METHOD_LABELS: Record<ScriptMethod, { name: string; hint: string }> = {
+  simple: {
+    name: 'Simple',
+    hint: 'One call reads every scraped page and tells the story. Fastest and cheapest.',
+  },
+  complex: {
+    name: 'Complex',
+    hint: 'Picks the angle, runs a hook contest, then a retention pass and a fact check. About 5 calls.',
+  },
+  lesson: {
+    name: 'Lesson (old)',
+    hint: 'The original teaching pipeline: plan, research, facts, hooks and critic.',
+  },
+}
+
+/** The method a version runs: one saved before methods existed runs the lesson pipeline. */
+export function scriptMethodOf(config: Pick<CraftProfileConfig, 'script'>): ScriptMethod {
+  return config.script.method ?? DEFAULT_SCRIPT_METHOD
+}
+
+/** The form starts on the base's method, and on Simple when the base still runs the lesson. */
+export function defaultScriptMethod(base: ScriptMethod): ScriptMethod {
+  return base === 'lesson' ? 'simple' : base
+}
+
 export function modelName(id: string): string {
   return MODEL_LABELS[id]?.name ?? id
 }
@@ -36,6 +67,7 @@ export function modelHint(id: string): string | null {
 
 export const builderInputSchema = z.object({
   base: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}@\d+$/, 'Pick a version to start from'),
+  script: z.enum(SCRIPT_METHODS, 'Pick how the script is written'),
   writer: z.string().min(1).max(64),
   helpers: z.enum(['same', 'keep']),
   voice: z.enum(['qwen', 'edge']),
@@ -44,7 +76,10 @@ export const builderInputSchema = z.object({
 })
 export type BuilderInput = z.infer<typeof builderInputSchema>
 
-export type BuilderChoice = Pick<BuilderInput, 'writer' | 'helpers' | 'voice' | 'perReelUsd'>
+export type BuilderChoice = Pick<
+  BuilderInput,
+  'script' | 'writer' | 'helpers' | 'voice' | 'perReelUsd'
+>
 
 export function parseVersionLabel(label: string): { name: string; version: number } {
   const at = label.lastIndexOf('@')
@@ -98,7 +133,7 @@ export function chooseRoles(
   return roles
 }
 
-/** The next version's recipe: the base version with the chosen script models, voice and per-reel budget. */
+/** The next version's recipe: the base with the chosen script method, models, voice and budget. */
 export function buildVersionConfig(
   base: CraftProfileConfig,
   choice: BuilderChoice,
@@ -106,6 +141,7 @@ export function buildVersionConfig(
 ): CraftProfileConfig {
   return {
     ...base,
+    script: { ...base.script, method: choice.script },
     roles: chooseRoles(base.roles, choice, models),
     voice: voiceFor(base.voice, choice.voice),
     budget: { perReelUsd: choice.perReelUsd },

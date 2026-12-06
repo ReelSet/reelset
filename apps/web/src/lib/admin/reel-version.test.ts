@@ -47,6 +47,7 @@ const asMap = (items: { label: string; value: string }[]) =>
 describe('describeRecipe', () => {
   it('says voice, models, scenes, video and gate in plain words', () => {
     const recipe = asMap(describeRecipe(config))
+    expect(recipe.Script).toBe('Lesson (old)')
     expect(recipe.Voice).toBe('Edge TTS, en-US-AndrewNeural')
     expect(recipe.Models).toBe('deepseek-pro plans · deepseek-flash writes · deepseek-flash fixes')
     expect(recipe.Scenes).toBe('up to 6 b-roll clips · screenshots · 1 review round · 2 fix rounds')
@@ -75,7 +76,12 @@ describe('describeRecipe', () => {
 
 describe('recipeSummary', () => {
   it('fits the facts that tell two versions apart on one line', () => {
-    expect(recipeSummary(config)).toBe('Edge TTS · CRF 23 · deepseek-flash writes · $0.40 a reel')
+    expect(recipeSummary(config)).toBe(
+      'Lesson (old) script · Edge TTS · CRF 23 · deepseek-flash writes · $0.40 a reel',
+    )
+    expect(
+      recipeSummary({ ...config, script: { style: 'educational', method: 'simple' } }),
+    ).toMatch(/^Simple script · /)
   })
 })
 

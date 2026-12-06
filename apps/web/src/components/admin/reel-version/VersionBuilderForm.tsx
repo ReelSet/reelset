@@ -6,9 +6,12 @@ import { SubmitButton } from '@/components/admin/SubmitButton'
 import { button, buttonPrimary, input } from '@/components/admin/primitives'
 import { ADMIN_ROUTES } from '@/lib/admin/nav'
 import { fmtMoney } from '@/lib/admin/reel-version'
+import type { ScriptMethod } from '@reelset/core'
 import {
   QWEN_VOICE_USD,
+  SCRIPT_METHOD_LABELS,
   chooseRoles,
+  defaultScriptMethod,
   estimateReelUsd,
   modelHint,
   modelName,
@@ -91,6 +94,9 @@ export function VersionBuilderForm({ data }: { data: BuilderData }) {
   )
   const [baseLabel, setBaseLabel] = useState(data.liveLabel ?? data.bases[0]?.label ?? '')
   const base = data.bases.find((b) => b.label === baseLabel) ?? data.bases[0]
+  const [script, setScript] = useState<ScriptMethod>(
+    defaultScriptMethod(base?.scriptMethod ?? 'lesson'),
+  )
   const [writer, setWriter] = useState(base?.roles.writer.model ?? data.models[0]?.id ?? '')
   const [helpers, setHelpers] = useState<Helpers>('same')
   const [voice, setVoice] = useState<Voice>(base?.voiceEngine ?? 'qwen')
@@ -128,6 +134,8 @@ export function VersionBuilderForm({ data }: { data: BuilderData }) {
           onChange={(e) => {
             setBaseLabel(e.target.value)
             setBudgetTyped(null)
+            const next = data.bases.find((b) => b.label === e.target.value)
+            if (next) setScript(defaultScriptMethod(next.scriptMethod))
           }}
           className={`${input} max-w-xs`}
         >
@@ -138,6 +146,23 @@ export function VersionBuilderForm({ data }: { data: BuilderData }) {
             </option>
           ))}
         </select>
+      </Step>
+
+      <Step
+        title="Script"
+        hint="How the story gets written from the scraped pages. Switch any time with a new version."
+      >
+        {(['simple', 'complex', 'lesson'] as const).map((m) => (
+          <Choice
+            key={m}
+            name="script"
+            value={m}
+            checked={script === m}
+            onChange={() => setScript(m)}
+            title={SCRIPT_METHOD_LABELS[m].name}
+            detail={SCRIPT_METHOD_LABELS[m].hint}
+          />
+        ))}
       </Step>
 
       <Step

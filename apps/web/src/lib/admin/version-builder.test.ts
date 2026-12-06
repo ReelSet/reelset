@@ -4,6 +4,8 @@ import {
   buildVersionConfig,
   builderInputSchema,
   chooseRoles,
+  defaultScriptMethod,
+  scriptMethodOf,
   estimateReelUsd,
   parseVersionLabel,
   reelsPerDay,
@@ -144,7 +146,13 @@ describe('buildVersionConfig', () => {
   it('builds a valid profile with the new voice and budget, prompts untouched', () => {
     const config = buildVersionConfig(
       baseProfile(),
-      { writer: 'claude-sonnet-5-5', helpers: 'same', voice: 'edge', perReelUsd: 2.5 },
+      {
+        script: 'complex',
+        writer: 'claude-sonnet-5-5',
+        helpers: 'same',
+        voice: 'edge',
+        perReelUsd: 2.5,
+      },
       MODELS,
     )
     expect(craftProfileSchema.safeParse(config).success).toBe(true)
@@ -152,13 +160,20 @@ describe('buildVersionConfig', () => {
     expect(config.voice.engine).toBe('edge')
     expect(config.voice.fallback).toBeNull()
     expect(config.budget.perReelUsd).toBe(2.5)
+    expect(config.script).toEqual({ style: 'educational', method: 'complex' })
   })
 
   it('keeps the base voice settings when the engine does not change', () => {
     const base = { ...baseProfile(), voice: { ...baseProfile().voice, rate: '+5%' } }
     const config = buildVersionConfig(
       base,
-      { writer: 'deepseek-flash', helpers: 'same', voice: 'qwen', perReelUsd: 0.5 },
+      {
+        script: 'simple',
+        writer: 'deepseek-flash',
+        helpers: 'same',
+        voice: 'qwen',
+        perReelUsd: 0.5,
+      },
       MODELS,
     )
     expect(config.voice).toEqual(base.voice)
@@ -216,6 +231,7 @@ describe('builder input', () => {
   it('parses the form fields and the version label', () => {
     const parsed = builderInputSchema.parse({
       base: 'craft-ds@2',
+      script: 'simple',
       writer: 'claude-sonnet-5-5',
       helpers: 'keep',
       voice: 'qwen',
@@ -229,6 +245,7 @@ describe('builder input', () => {
   it('rejects a budget over $10 and a bad label', () => {
     const ok = {
       base: 'craft-ds@2',
+      script: 'complex',
       writer: 'x',
       helpers: 'same',
       voice: 'qwen',
@@ -237,5 +254,21 @@ describe('builder input', () => {
     }
     expect(builderInputSchema.safeParse({ ...ok, perReelUsd: '11' }).success).toBe(false)
     expect(builderInputSchema.safeParse({ ...ok, base: 'craft-ds' }).success).toBe(false)
+    expect(builderInputSchema.safeParse({ ...ok, script: 'viral' }).success).toBe(false)
+    const { script: _script, ...noScript } = ok
+    expect(builderInputSchema.safeParse(noScript).success).toBe(false)
+  })
+})
+
+describe('script method', () => {
+  it('reads a version saved before methods existed as the lesson pipeline', () => {
+    expect(scriptMethodOf(baseProfile())).toBe('lesson')
+    expect(scriptMethodOf({ script: { style: 'news', method: 'complex' } })).toBe('complex')
+  })
+
+  it('starts the form on Simple unless the base already picked simple or complex', () => {
+    expect(defaultScriptMethod('lesson')).toBe('simple')
+    expect(defaultScriptMethod('simple')).toBe('simple')
+    expect(defaultScriptMethod('complex')).toBe('complex')
   })
 })

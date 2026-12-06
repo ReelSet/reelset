@@ -25,7 +25,15 @@ export async function switchToClassicAction(formData: FormData): Promise<void> {
   )
 }
 
-const BUILDER_FIELDS = ['base', 'writer', 'helpers', 'voice', 'perReelUsd', 'then'] as const
+const BUILDER_FIELDS = [
+  'base',
+  'script',
+  'writer',
+  'helpers',
+  'voice',
+  'perReelUsd',
+  'then',
+] as const
 
 export async function createReelVersionAction(
   _prev: AdminFormState,

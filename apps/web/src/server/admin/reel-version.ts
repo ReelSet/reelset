@@ -14,6 +14,7 @@ import {
   type Logger,
   type PipelinePause,
   type ReelPipelineId,
+  type ScriptMethod,
 } from '@reelset/core'
 import { sql } from 'kysely'
 import {
@@ -27,6 +28,7 @@ import {
   builderInputSchema,
   estimateReelUsd,
   parseVersionLabel,
+  scriptMethodOf,
   type BuilderModel,
   type TokenProfile,
 } from '@/lib/admin/version-builder'
@@ -211,6 +213,7 @@ export type BuilderBase = {
   label: string
   status: string
   roles: CraftProfileConfig['roles']
+  scriptMethod: ScriptMethod
   voiceEngine: CraftProfileConfig['voice']['engine']
   perReelUsd: number
 }
@@ -247,6 +250,7 @@ export async function versionBuilderData(db: Database, log: Logger): Promise<Bui
         label: versionLabel(r.name, r.version),
         status: r.status,
         roles: parsed.data.roles,
+        scriptMethod: scriptMethodOf(parsed.data),
         voiceEngine: parsed.data.voice.engine,
         perReelUsd: parsed.data.budget.perReelUsd,
       },
@@ -297,6 +301,7 @@ export async function createReelVersion(
   l.info(
     {
       profile: label,
+      script: input.script,
       writer: input.writer,
       helpers: input.helpers,
       voice: input.voice,

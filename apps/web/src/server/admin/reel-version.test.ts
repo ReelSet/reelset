@@ -77,6 +77,7 @@ const modelRow = (id: string, baseUrl: string | null, enabled = true) => ({
 
 const FORM = {
   base: 'craft-ds@2',
+  script: 'simple',
   writer: 'claude-sonnet-5-5',
   helpers: 'same',
   voice: 'qwen',
@@ -108,10 +109,18 @@ describe('createReelVersion', () => {
     expect(config.roles.writer.model).toBe('claude-sonnet-5-5')
     expect(config.roles.fixer).toMatchObject({ thinking: 'adaptive', effort: 'low' })
     expect(config.budget.perReelUsd).toBe(2)
+    expect(config.script.method).toBe('simple')
     expect(core.resolveCraftProfile).toHaveBeenCalledWith(db, 'craft-ds', expect.anything(), {
       version: 3,
     })
     expect(core.activateCraftProfile).not.toHaveBeenCalled()
+  })
+
+  it('saves the complex method when it is picked', async () => {
+    const { db } = configDb()
+    await reelVersion.createReelVersion(db, { ...FORM, script: 'complex' }, log)
+    const [, , config] = core.createCraftProfileDraft.mock.calls[0]!
+    expect(config.script).toMatchObject({ method: 'complex' })
   })
 
   it('makes the new version live when asked', async () => {
