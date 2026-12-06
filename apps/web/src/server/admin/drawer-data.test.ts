@@ -83,6 +83,19 @@ describe('toItemDrawerData', () => {
     expect(data.postedPermalink).toBe('https://instagram.com/p/x')
   })
 
+  it('carries the render id so a craft render can link to its run trace', () => {
+    const withId = {
+      ...detail,
+      renders: [{ ...(detail.renders[0] as object), id: 'r-1', pipeline: 'studio-craft' }],
+    } as unknown as Detail
+    const out = toItemDrawerData(withId, {
+      mediaBase: 'https://media.test/',
+      permalink: null,
+      now: new Date(),
+    })
+    expect(out.renders[0]).toMatchObject({ id: 'r-1', pipeline: { pipeline: 'studio-craft' } })
+  })
+
   it('never exposes raw event meta or render keys', () => {
     const json = JSON.stringify(data)
     expect(json).not.toContain('render_key')

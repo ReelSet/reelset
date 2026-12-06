@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { ItemLink } from '@/components/admin/drawer/DrawerLink'
 import { Suspense } from 'react'
 import { SubmitButton } from '@/components/admin/SubmitButton'
@@ -147,6 +148,14 @@ export default async function RendersPage({ searchParams }: Props) {
                       </td>
                       <td className={`${td} text-danger`}>{truncate(r.error, 200)}</td>
                       <td className={td}>
+                        {r.pipeline === 'studio-craft' ? (
+                          <Link
+                            href={`${ADMIN_ROUTES.trace}/${r.id}`}
+                            className="mb-1 block text-xs text-info hover:underline"
+                          >
+                            Run trace
+                          </Link>
+                        ) : null}
                         {r.status === 'failed' ? (
                           <div className="flex gap-2">
                             <form action={retryRenderAction}>

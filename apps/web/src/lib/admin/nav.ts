@@ -9,6 +9,7 @@ export const ADMIN_ROUTES = {
   items: '/admin/items',
   gate: '/admin/gate',
   renders: '/admin/renders',
+  trace: '/admin/trace',
   ingest: '/admin/ingest',
   generate: '/admin/generate',
   instagram: '/admin/instagram',
@@ -48,7 +49,7 @@ export const PIPELINE_TABS: readonly AdminTab[] = [
   { href: ADMIN_ROUTES.pipeline, label: 'Live' },
   { href: ADMIN_ROUTES.items, label: 'Items' },
   { href: ADMIN_ROUTES.gate, label: 'Gate' },
-  { href: ADMIN_ROUTES.renders, label: 'Renders' },
+  { href: ADMIN_ROUTES.renders, label: 'Renders', also: [ADMIN_ROUTES.trace] },
   { href: ADMIN_ROUTES.ingest, label: 'Sources' },
 ]
 

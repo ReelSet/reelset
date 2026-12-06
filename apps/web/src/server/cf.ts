@@ -6,9 +6,16 @@ export type QueueProducer = {
   send: (message: unknown, options?: { contentType?: 'json' | 'text' }) => Promise<void>
 }
 
+/** The slice of the private traces bucket the admin trace view reads. */
+export type TracesBucket = {
+  get(key: string): Promise<{ size: number; text(): Promise<string> } | null>
+}
+
 /** The bindings app code reads; the full set lives in wrangler.jsonc. */
 export type WebBindings = {
   HYPERDRIVE?: { connectionString: string }
+  /** Private bucket of run traces (prompt and script text): admin routes only. */
+  TRACES?: TracesBucket
   INGEST?: ServiceFetcher
   RENDER?: ServiceFetcher
   RENDER_JOBS?: QueueProducer

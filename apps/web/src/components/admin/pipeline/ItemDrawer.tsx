@@ -157,7 +157,28 @@ function Render({ data }: { data: ItemDrawerData }) {
       <KV k="Video length" v={fmtMs(done?.videoDurationMs)} />
       <KV k="File size" v={fmtBytes(done?.bytes)} />
       <KV k="Attempts" v={latest.attempts} />
+      <TraceLinks renders={data.renders} />
     </dl>
+  )
+}
+
+/** Craft renders open their run trace: the inputs, prompts, model steps, script and voice behind them. */
+function TraceLinks({ renders }: { renders: ItemDrawerData['renders'] }) {
+  const craft = renders.filter((r) => r.pipeline.pipeline === 'studio-craft')
+  if (craft.length === 0) return null
+  return (
+    <div className="space-y-1 pt-1.5">
+      <p className="text-xs text-faint">Run trace</p>
+      <ul className="space-y-0.5 text-xs">
+        {craft.map((r) => (
+          <li key={r.id}>
+            <Link href={`${ADMIN_ROUTES.trace}/${r.id}`} className="text-info hover:underline">
+              Open the trace of this {r.status} render
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 

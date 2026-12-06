@@ -38,6 +38,13 @@ describe('isGroupActive', () => {
     expect(isGroupActive('/admin', group('overview'))).toBe(true)
     expect(isGroupActive('/admin/director', group('settings'))).toBe(true)
   })
+
+  it('keeps the Renders tab lit on a run trace page', () => {
+    const tabs = group('pipeline').tabs
+    const path = `${ADMIN_ROUTES.trace}/11111111-1111-4111-8111-111111111111`
+    expect(isGroupActive(path, group('pipeline'))).toBe(true)
+    expect(activeTabHref(path, tabs)).toBe(ADMIN_ROUTES.renders)
+  })
 })
 
 describe('navBadges', () => {

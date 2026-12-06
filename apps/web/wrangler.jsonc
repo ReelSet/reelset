@@ -23,7 +23,11 @@
     },
   ],
   "queues": { "producers": [{ "binding": "RENDER_JOBS", "queue": "render-jobs" }] },
-  "r2_buckets": [{ "binding": "NEXT_INC_CACHE_R2_BUCKET", "bucket_name": "reelset-next-cache" }],
+  "r2_buckets": [
+    { "binding": "NEXT_INC_CACHE_R2_BUCKET", "bucket_name": "reelset-next-cache" },
+    // Private: run traces hold prompt and script text and are read by admin routes only.
+    { "binding": "TRACES", "bucket_name": "reelset-traces" },
+  ],
   "d1_databases": [
     {
       "binding": "NEXT_TAG_CACHE_D1",

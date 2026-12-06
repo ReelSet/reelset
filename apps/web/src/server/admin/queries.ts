@@ -385,6 +385,7 @@ export async function renderRows(
       'render.bytes',
       'render.video_duration_ms',
       'render.video_key',
+      'render.pipeline',
       'render.error',
       'render.created_at',
     ])

@@ -67,6 +67,7 @@ export function toItemDrawerData(detail: ItemDetail, ctx: Context): ItemDrawerDa
       created_at: iso(e.created_at),
     })),
     renders: renders.map((r) => ({
+      id: r.id,
       status: r.status,
       attempts: r.attempts,
       templateVersion: r.template_version,

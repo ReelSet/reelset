@@ -64,6 +64,7 @@ export type ItemDrawerData = {
     created_at: string
   }[]
   renders: {
+    id: string
     status: string
     attempts: number
     templateVersion: number | null
