@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import pino from 'pino'
-import { createResearchClient, ResearchFailure, splitDocument } from './research'
+import { canonicalSource, createResearchClient, ResearchFailure, splitDocument } from './research'
 
 const log = pino({ level: 'silent' })
 
@@ -262,6 +262,23 @@ describe('research client: evidence', () => {
         title: 'reddit.com',
       },
     ])
+  })
+
+  it('asks for the linked article when an HN or Reddit item points at one', async () => {
+    const svc = fakeService([done([])])
+    await client(svc).evidence({ ...job, source: 'hn' })
+    const { mentions } = JSON.parse(String(svc.calls[0]!.init.body))
+    expect(mentions[0]).toMatchObject({ source: 'news', url: 'https://www.example.com/post' })
+  })
+
+  it('keeps a thread a thread, and every other source as it is', () => {
+    const at = (source: 'hn' | 'reddit' | 'youtube', canonicalUrl: string) =>
+      canonicalSource({ source, canonicalUrl })
+    expect(at('hn', 'https://news.ycombinator.com/item?id=7')).toBe('hn')
+    expect(at('reddit', 'https://old.reddit.com/r/x/comments/1')).toBe('reddit')
+    expect(at('reddit', 'https://redd.it/abc')).toBe('reddit')
+    expect(at('reddit', 'https://www.dexerto.com/story')).toBe('news')
+    expect(at('youtube', 'https://www.youtube.com/watch?v=x')).toBe('youtube')
   })
 
   it('splits long pages into numbered parts', () => {

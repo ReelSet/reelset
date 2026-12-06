@@ -246,7 +246,9 @@ export function hookSystemPrompt(
   story: StoryStyle = DEFAULT_STORY_STYLE,
 ): string {
   const addendum =
-    story === 'educational' ? `${renderPrompt(prompts, 'studio.hook.addendum.educational')}\n\n` : ''
+    story === 'educational'
+      ? `${renderPrompt(prompts, 'studio.hook.addendum.educational')}\n\n`
+      : ''
   return renderPrompt(prompts, 'studio.hook.system', {
     n,
     style,
@@ -316,11 +318,21 @@ export function ledgerNames(ledger: FactLedger): string[] {
   return out.slice(0, MAX_NAMES)
 }
 
-
 function namesLine(prompts: PromptSet, ledger: FactLedger): string {
   const names = ledgerNames(ledger)
   if (names.length === 0) return ''
   return renderPrompt(prompts, 'studio.hook.names', { names: names.map(q).join(', ') })
+}
+
+/** What ingest already wrote about the item: its spoken hook and its summary. */
+export type HookAngle = { hook?: string; summary?: string }
+
+function angleLine(prompts: PromptSet, angle: HookAngle | undefined): string {
+  if (!angle?.hook && !angle?.summary) return ''
+  return renderPrompt(prompts, 'studio.hook.angle', {
+    hook: angle.hook ? q(angle.hook) : 'none',
+    summary: angle.summary ? q(angle.summary) : 'none',
+  })
 }
 
 export function buildHookUser(
@@ -328,8 +340,9 @@ export function buildHookUser(
   plan: TeachingPlan,
   ledger: FactLedger,
   n = 8,
+  angle?: HookAngle,
 ): string {
-  return renderPrompt(prompts, 'studio.hook.task', {
+  const task = renderPrompt(prompts, 'studio.hook.task', {
     n,
     bigQuestion: q(plan.bigQuestion),
     counterweight: plan.counterweight ? q(plan.counterweight) : 'none in the news',
@@ -341,6 +354,7 @@ export function buildHookUser(
       ),
     ),
   })
+  return task + angleLine(prompts, angle)
 }
 
 const AnswerSchema = z.object({
@@ -402,7 +416,6 @@ function runnerUp(style: HookStyle): string {
   return style === 'bold-claim' ? 'contradiction' : 'bold-claim'
 }
 
-
 export function retryPrompt(
   prompts: PromptSet,
   user: string,
@@ -450,7 +463,11 @@ export function chooseHook(candidates: HookCandidate[], style: HookStyle): HookC
   return preferenceOrder(candidates, style).find((c) => c.problems.length === 0) ?? null
 }
 
-export function whyChosen(candidates: HookCandidate[], chosen: HookCandidate, style: HookStyle): string {
+export function whyChosen(
+  candidates: HookCandidate[],
+  chosen: HookCandidate,
+  style: HookStyle,
+): string {
   const order = preferenceOrder(candidates, style)
   const better = order.slice(0, order.indexOf(chosen))
   const tier = strategyTier(style, chosen.strategy)
@@ -475,7 +492,6 @@ export function whyChosen(candidates: HookCandidate[], chosen: HookCandidate, st
       : ['', 'It was the first choice: no better-ranked candidate was rejected.']),
   ].join('\n')
 }
-
 
 /** Narration as the viewer hears it, for the fixed-hook prefix check. */
 export function spokenForm(text: string): string {
@@ -557,7 +573,6 @@ export function repairHook(script: StudioScript, hook: HookChoice): StudioScript
   return { ...script, scenes: [{ ...first, text, facts }, ...script.scenes.slice(1)] }
 }
 
-
 export type HookOptions = {
   model?: string
   effort?: string
@@ -581,20 +596,28 @@ export type HookRun = {
 
 export async function runHook(
   deps: StageDeps,
-  input: { plan: TeachingPlan; ledger: FactLedger },
+  input: { plan: TeachingPlan; ledger: FactLedger; angle?: HookAngle },
   opts: HookOptions,
 ): Promise<HookRun> {
-  const { plan, ledger } = input
+  const { plan, ledger, angle } = input
   const { prompts, llm } = deps
   const { model, effort, style, count } = opts
   const log = deps.log.child({ stage: 'studio.hook' })
   log.info(
-    { model, effort, style, candidates: count, facts: ledger.facts.length },
+    {
+      model,
+      effort,
+      style,
+      candidates: count,
+      facts: ledger.facts.length,
+      angleHook: Boolean(angle?.hook),
+      angleSummary: Boolean(angle?.summary),
+    },
     'hook start',
   )
 
   const system = hookSystemPrompt(prompts, style, count, storyStyleOf(plan.style))
-  const baseUser = buildHookUser(prompts, plan, ledger, count)
+  const baseUser = buildHookUser(prompts, plan, ledger, count, angle)
   const rejections: string[][] = []
   let costUsd = 0
   let user = baseUser

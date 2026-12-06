@@ -31,6 +31,8 @@ export type ItemForRender = {
   title: string
   status: ItemStatus
   script: unknown
+  /** Ingest's summary; craft sends it to the box with the script hook. */
+  tldr?: string | null
   contentHash: string | null
   promptVersion: string | null
   sourceLabel: string
@@ -42,6 +44,8 @@ export type ItemForRender = {
   facts: ItemFacts
   sources: string[]
   mentions: ItemMentionLink[]
+  /** The article or transcript text ingest saved, top mention first, in reading order. */
+  storyChunks?: string[]
 }
 
 export type ItemMentionLink = { source: Source; url: string | null; title: string | null }
@@ -148,6 +152,8 @@ export interface MaintenanceStore {
   pruneBoxSamples(before: Date): Promise<number>
 }
 
+const STORY_CHUNK_LIMIT = 80
+
 export function createRenderStore(db: Database, log: Logger): RenderStore {
   return {
     async loadItem(itemId) {
@@ -158,6 +164,7 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
           'title',
           'status',
           'script',
+          'tldr',
           'content_hash',
           'prompt_version',
           'canonical_url',
@@ -183,6 +190,16 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
         .orderBy(sql`score desc nulls last`)
         .limit(12)
         .execute()
+      const chunks = await db
+        .selectFrom('evidence_chunk as c')
+        .innerJoin('mention as m', 'm.id', 'c.mention_id')
+        .select(['c.text'])
+        .where('c.item_id', '=', itemId)
+        .orderBy(sql`m.score desc nulls last`)
+        .orderBy('m.id')
+        .orderBy('c.chunk_index')
+        .limit(STORY_CHUNK_LIMIT)
+        .execute()
       const mention = mentions[0]
       const source = primarySource((mention?.source ?? null) as Source | null, item.canonical_url)
       return {
@@ -190,6 +207,7 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
         title: item.title,
         status: item.status,
         script: item.script,
+        tldr: item.tldr,
         contentHash: item.content_hash,
         promptVersion: item.prompt_version,
         sourceLabel: sourceLabel(source),
@@ -199,6 +217,7 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
         images: parseItemImages(item.images),
         demo: parseDemo(item.demo, item.canonical_url),
         sources: endSources({ source, canonicalUrl: item.canonical_url, mentions }),
+        storyChunks: chunks.map((c) => c.text),
         mentions: mentions.map((m) => ({
           source: m.source as Source,
           url: m.url,

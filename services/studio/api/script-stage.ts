@@ -157,7 +157,7 @@ export function createScriptStage(deps: ScriptStageDeps): Stages['script'] {
     aborted()
     const hook = await p.runHook(
       sdeps,
-      { plan: facts.plan, ledger: facts.ledger },
+      { plan: facts.plan, ledger: facts.ledger, angle: job.angle },
       { style: 'bold-claim', count: HOOK_CANDIDATES },
     )
     aborted()

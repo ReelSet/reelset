@@ -16,9 +16,12 @@ import {
   evidenceText,
   jobBroll,
   jobImages,
+  jobAngle,
+  jobEvidence,
   jobMentions,
   missingPrompt,
   pipelineMeta,
+  storyText,
   studioReportSchema,
   studioStateSchema,
 } from './craft'
@@ -73,6 +76,19 @@ describe('the worker payload matches the box contract', () => {
     expect(parsed.broll.map((b) => b.id)).toEqual(['1', '2'])
     expect(parsed.images).toHaveLength(2)
     expect(parsed.promptSet).toBe('b'.repeat(64))
+  })
+
+  it('sends the ingest hook and TLDR as the angle, and the box accepts it', () => {
+    const job = buildStudioJob({
+      jobId: 'rabc',
+      item: { ...item, tldr: '  Limits drain\n out of sight.  ', source: 'github' },
+      resolved: makeResolved(),
+      broll: [],
+    })
+    expect(studioCraftJobSchema.parse(job).angle).toEqual({
+      hook: (item.script as { hook: string }).hook,
+      summary: 'Limits drain out of sight.',
+    })
   })
 
   it('parses with optional prompt slots pinned and no evidence or images', () => {
@@ -479,5 +495,60 @@ describe('report to rows', () => {
     expect(attemptsOf(null)).toEqual([])
     expect(attemptsOf({ attempts: 'no' })).toEqual([])
     expect(attemptsOf({ earlier: stored.attempts }, 'earlier')).toHaveLength(1)
+  })
+})
+
+describe('jobAngle', () => {
+  it('is null when ingest wrote neither a hook nor a TLDR', () => {
+    expect(jobAngle({ script: null, tldr: null })).toBeNull()
+    expect(jobAngle({ script: { beats: [] }, tldr: '   ' })).toBeNull()
+  })
+
+  it('keeps whichever part exists', () => {
+    expect(jobAngle({ script: { hook: 'A hook.' }, tldr: null })).toEqual({ hook: 'A hook.' })
+    expect(jobAngle({ script: 'not an object', tldr: 'Sum.' })).toEqual({ summary: 'Sum.' })
+  })
+
+  it('clips long text to the box limits with an ellipsis', () => {
+    const angle = jobAngle({ script: { hook: 'word '.repeat(200) }, tldr: 'x'.repeat(2000) })!
+    expect(angle.hook!.length).toBeLessThanOrEqual(300)
+    expect(angle.hook!.endsWith('\u2026')).toBe(true)
+    expect(angle.summary!.length).toBe(800)
+  })
+})
+
+describe('the story text the box plans from', () => {
+  it('puts the saved article or transcript after the stats, under one heading', () => {
+    const text = jobEvidence({
+      facts: { youtube: { channel: 'Chan' } },
+      storyChunks: ['First part of the transcript.', '  ', 'Second part.'],
+    })!
+    expect(text.indexOf('YouTube video by Chan')).toBeLessThan(text.indexOf('transcript'))
+    expect(text).toContain('First part of the transcript.\n\nSecond part.')
+  })
+
+  it('stays undefined with neither stats nor saved text', () => {
+    expect(jobEvidence({ facts: {}, storyChunks: [] })).toBeUndefined()
+    expect(jobEvidence({ facts: {} })).toBeUndefined()
+  })
+
+  it('keeps whole chunks within the cap, and clips a first chunk that alone is too long', () => {
+    const kept = storyText(['a'.repeat(60), 'b'.repeat(60), 'c'.repeat(60)], 220)!
+    expect(kept.length).toBeLessThanOrEqual(220)
+    expect(kept).toContain('a'.repeat(60))
+    expect(kept).not.toContain('c'.repeat(60))
+    const clipped = storyText(['x'.repeat(5000)], 300)!
+    expect(clipped.length).toBeLessThanOrEqual(300)
+    expect(clipped).toContain('xxx')
+  })
+
+  it('goes into the job as its evidence', () => {
+    const job = buildStudioJob({
+      jobId: 'rabc',
+      item: { ...makeItem({ facts: {}, storyChunks: ['Saved article text.'] }), source: 'news' },
+      resolved: makeResolved(),
+      broll: [],
+    })
+    expect(job.evidence).toContain('Saved article text.')
   })
 })

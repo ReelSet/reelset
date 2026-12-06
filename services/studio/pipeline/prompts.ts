@@ -52,6 +52,7 @@ export const PROMPT_CATALOG = {
   'studio.hook.rank.auto': [],
   'studio.hook.task': ['n', 'bigQuestion', 'counterweight', 'names', 'ledgerClaims'],
   'studio.hook.names': ['names'],
+  'studio.hook.angle': ['hook', 'summary'],
   'studio.hook.retry.auto': ['user', 'rejected', 'n'],
   'studio.hook.retry.styled': ['user', 'rejected', 'n', 'style', 'runnerUp'],
 

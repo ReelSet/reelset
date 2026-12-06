@@ -213,6 +213,22 @@ describe('createScriptStage', () => {
     expect(stage.evidence).toHaveBeenCalledWith(expect.objectContaining({ mentions }))
   })
 
+  it('hands the ingest angle to the hook stage, and nothing when the job has none', async () => {
+    const angle = {
+      hook: 'One developer burned 76 percent in a day.',
+      summary: 'Limits drain out of sight.',
+    }
+    const withAngle = pipeline([])
+    const ctx = ctxFor()
+    ctx.job = { ...ctx.job, angle }
+    await createScriptStage({ research: research(), pipeline: withAngle })(ctx)
+    expect(vi.mocked(withAngle.runHook).mock.calls[0]![1]).toMatchObject({ angle })
+
+    const without = pipeline([])
+    await createScriptStage({ research: research(), pipeline: without })(ctxFor())
+    expect(vi.mocked(without.runHook).mock.calls[0]![1].angle).toBeUndefined()
+  })
+
   it('lists the references with the url, host and kind of each cited page', async () => {
     const out = await createScriptStage({ research: research(), pipeline: pipeline([]) })(ctxFor())
     expect(out.referenceLinks.length).toBe(out.references.length)

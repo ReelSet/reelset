@@ -143,6 +143,15 @@ export type JobMention = z.infer<typeof jobMentionSchema>
 
 export const MAX_JOB_MENTIONS = 10
 
+export const ANGLE_MAX = { hook: 300, summary: 800 } as const
+
+/** What ingest already wrote about the item; the hook stage may build a candidate from it. */
+export const jobAngleSchema = z.strictObject({
+  hook: z.string().min(1).max(ANGLE_MAX.hook).optional(),
+  summary: z.string().min(1).max(ANGLE_MAX.summary).optional(),
+})
+export type JobAngle = z.infer<typeof jobAngleSchema>
+
 export const studioCraftJobSchema = z.strictObject({
   jobId: z.string().min(1).max(128),
   itemId: z.string().min(1).max(128),
@@ -152,6 +161,7 @@ export const studioCraftJobSchema = z.strictObject({
   evidence: z.string().optional(),
   /** Every page the item was mentioned on; the research reads them next to the canonical url. */
   mentions: z.array(jobMentionSchema).max(MAX_JOB_MENTIONS).optional(),
+  angle: jobAngleSchema.optional(),
   images: z.array(itemImageSchema).max(20),
   broll: z.array(brollPickSchema).max(20),
   profile: craftProfileSchema,

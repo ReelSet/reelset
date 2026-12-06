@@ -117,6 +117,22 @@ export function splitDocument(body: string, size: number = DOC_PART_CHARS): stri
 }
 
 /** The canonical page with the item's own text, then each other page it was mentioned on. */
+const DISCUSSION_HOSTS = ['news.ycombinator.com', 'reddit.com', 'redd.it']
+
+function isDiscussionUrl(url: string): boolean {
+  const host = hostOf(url).toLowerCase()
+  return DISCUSSION_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))
+}
+
+/**
+ * An HN or Reddit item's canonical url is usually the article it links to; read as a thread it
+ * yields nothing, so it goes to the service as the news article it is.
+ */
+export function canonicalSource(item: Pick<ItemForEvidence, 'source' | 'canonicalUrl'>) {
+  const discussion = item.source === 'hn' || item.source === 'reddit'
+  return discussion && !isDiscussionUrl(item.canonicalUrl) ? 'news' : item.source
+}
+
 export function mentionsFor(item: ItemForEvidence) {
   const seen = new Set([item.canonicalUrl])
   const extra = (item.mentions ?? []).flatMap((m, i) => {
@@ -135,7 +151,7 @@ export function mentionsFor(item: ItemForEvidence) {
   return [
     {
       id: item.itemId,
-      source: item.source,
+      source: canonicalSource(item),
       url: item.canonicalUrl,
       linkedUrl: item.canonicalUrl,
       title: item.title,

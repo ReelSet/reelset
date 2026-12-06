@@ -51,8 +51,12 @@ describe('hookCandidateProblems', () => {
 
   it('flags banned openers, hype, jargon, reassurance, dashes, semicolons and narrator claims', () => {
     expect(problemsOf(`Imagine the agency. ${BOLD}`).join(' ')).toMatch(/banned phrase/)
-    expect(problemsOf(BOLD.replace('encryption', 'shocking encryption')).join(' ')).toMatch(/hype word/)
-    expect(problemsOf(BOLD.replace('encryption', 'PQC encryption')).join(' ')).toMatch(/jargon: PQC/)
+    expect(problemsOf(BOLD.replace('encryption', 'shocking encryption')).join(' ')).toMatch(
+      /hype word/,
+    )
+    expect(problemsOf(BOLD.replace('encryption', 'PQC encryption')).join(' ')).toMatch(
+      /jargon: PQC/,
+    )
     expect(problemsOf(`${BOLD} There is no immediate danger.`).join(' ')).toMatch(/reassurance/)
     expect(problemsOf(BOLD.replace(',', ' - ')).join(' ')).toMatch(/dash/)
     expect(problemsOf(BOLD.replace(',', ';')).join(' ')).toMatch(/semicolon/)
@@ -86,7 +90,13 @@ describe('prompt builders', () => {
     expect(contra).toContain('4 contradiction, 2 bold-claim')
     expect(contra).toContain('studio.hook.rank.contradiction')
     const auto = hookSystemPrompt(prompts, 'auto', 10)
-    for (const s of ['bold-claim', 'contradiction', 'time-bomb', 'withheld-detail', 'scene-in-motion']) {
+    for (const s of [
+      'bold-claim',
+      'contradiction',
+      'time-bomb',
+      'withheld-detail',
+      'scene-in-motion',
+    ]) {
       expect(auto).toContain(`2 ${s}`)
     }
     expect(auto).toContain('studio.hook.rank.auto')
@@ -130,8 +140,33 @@ describe('prompt builders', () => {
     expect(user).toContain('studio.hook.names')
   })
 
+  it('adds the ingest angle as JSON strings after the task, and leaves it out without one', () => {
+    const hook = `${INJECTION} One developer burned 76 percent of his limit.`
+    const user = buildHookUser(prompts, plan, ledger, 8, { hook, summary: 'Limits drain quietly.' })
+    expect(user).toContain('studio.hook.angle')
+    expect(user).toContain(JSON.stringify(hook))
+    expect(user).toContain(JSON.stringify('Limits drain quietly.'))
+    expect(user.indexOf('studio.hook.task')).toBeLessThan(user.indexOf('studio.hook.angle'))
+    expect(buildHookUser(prompts, plan, ledger, 8, { summary: 'only a summary' })).toContain(
+      ' none',
+    )
+    expect(buildHookUser(prompts, plan, ledger, 8)).not.toContain('studio.hook.angle')
+    expect(buildHookUser(prompts, plan, ledger, 8, {})).not.toContain('studio.hook.angle')
+  })
+
   it('leaves the names row out when the ledger has no names', () => {
-    const bare = { facts: [{ id: 'n1', kind: 'news' as const, claim: 'it rained a lot today', quote: 'it rained a lot today', sourceUrl: 'https://e.com' }], documents: [] }
+    const bare = {
+      facts: [
+        {
+          id: 'n1',
+          kind: 'news' as const,
+          claim: 'it rained a lot today',
+          quote: 'it rained a lot today',
+          sourceUrl: 'https://e.com',
+        },
+      ],
+      documents: [],
+    }
     expect(buildHookUser(prompts, plan, bare)).not.toContain('studio.hook.names')
     expect(ledgerNames(ledger)).toContain('National Security Agency')
   })
@@ -151,26 +186,51 @@ describe('prompt builders', () => {
 describe('answers and selection', () => {
   it('reads candidates and clamps the scores', () => {
     const parsed = parseHookAnswer(
-      JSON.stringify({ candidates: [{ strategy: 'bold-claim', hook: ' A  B ', uses: ['n1'], reframe: 9, plain: '2' }] }),
+      JSON.stringify({
+        candidates: [
+          { strategy: 'bold-claim', hook: ' A  B ', uses: ['n1'], reframe: 9, plain: '2' },
+        ],
+      }),
     )
     expect(parsed).toEqual({
-      candidates: [{ n: 1, strategy: 'bold-claim', text: 'A B', uses: ['n1'], reframe: 3, plain: 2 }],
+      candidates: [
+        { n: 1, strategy: 'bold-claim', text: 'A B', uses: ['n1'], reframe: 3, plain: 2 },
+      ],
       problem: '',
     })
     expect(parseHookAnswer('nope').candidates).toBeNull()
     expect(parseHookAnswer('{"candidates":[]}').problem).toMatch(/could not be read/)
   })
 
-  const c = (n: number, strategy: string, reframe: number, plain: number, problems: string[] = []): HookCandidate => ({
-    n, strategy, text: `t${n}`, uses: [], problems, reframe, plain,
+  const c = (
+    n: number,
+    strategy: string,
+    reframe: number,
+    plain: number,
+    problems: string[] = [],
+  ): HookCandidate => ({
+    n,
+    strategy,
+    text: `t${n}`,
+    uses: [],
+    problems,
+    reframe,
+    plain,
   })
 
   it('orders by strategy tier for the style, then by reframe + plain', () => {
-    const all = [c(1, 'time-bomb', 3, 3), c(2, 'contradiction', 1, 1), c(3, 'bold-claim', 1, 0), c(4, 'bold-claim', 2, 2)]
+    const all = [
+      c(1, 'time-bomb', 3, 3),
+      c(2, 'contradiction', 1, 1),
+      c(3, 'bold-claim', 1, 0),
+      c(4, 'bold-claim', 2, 2),
+    ]
     expect(preferenceOrder(all, 'bold-claim').map((x) => x.n)).toEqual([4, 3, 2, 1])
     expect(preferenceOrder(all, 'auto').map((x) => x.n)).toEqual([1, 4, 2, 3])
     expect(strategyTier('bold-claim', 'contradiction')).toBe(1)
-    expect(chooseHook([c(1, 'bold-claim', 3, 3, ['bad']), c(2, 'time-bomb', 0, 0)], 'bold-claim')?.n).toBe(2)
+    expect(
+      chooseHook([c(1, 'bold-claim', 3, 3, ['bad']), c(2, 'time-bomb', 0, 0)], 'bold-claim')?.n,
+    ).toBe(2)
     expect(chooseHook([c(1, 'bold-claim', 3, 3, ['bad'])], 'bold-claim')).toBeNull()
   })
 })
@@ -181,7 +241,9 @@ describe('runHook', () => {
   const input = { plan, ledger }
 
   it('chooses the best passing candidate of the style from one call', async () => {
-    const { deps, calls } = fakeDeps([answer([good, cand('contradiction', CONTRA, ['n2', 'n1', 'n4'])])])
+    const { deps, calls } = fakeDeps([
+      answer([good, cand('contradiction', CONTRA, ['n2', 'n1', 'n4'])]),
+    ])
     const out = await runHook(deps, input, base)
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ label: 'studio.hook' })
@@ -189,6 +251,16 @@ describe('runHook', () => {
     expect(out.hook.style).toBe('bold-claim')
     expect(out.hook.canned).toBeUndefined()
     expect(out.attempts).toBe(1)
+  })
+
+  it('shows the model the ingest angle on every attempt', async () => {
+    const { deps, calls } = fakeDeps([
+      answer([cand('bold-claim', UNCITED_NUMBER, ['n1'])]),
+      answer([good]),
+    ])
+    await runHook(deps, { ...input, angle: { hook: 'ANGLE-HOOK-LINE' } }, base)
+    expect(calls).toHaveLength(2)
+    for (const call of calls) expect(call.user).toContain('ANGLE-HOOK-LINE')
   })
 
   it('builds the system prompt from the plan style', async () => {
@@ -213,7 +285,9 @@ describe('runHook', () => {
   })
 
   it('falls back to another strategy when only that one passes', async () => {
-    const { deps } = fakeDeps([answer([cand('time-bomb', canned.candidates[2]!.text, ['n4', 'n1'])])])
+    const { deps } = fakeDeps([
+      answer([cand('time-bomb', canned.candidates[2]!.text, ['n4', 'n1'])]),
+    ])
     const out = await runHook(deps, input, base)
     expect(out.hook.chosen.strategy).toBe('time-bomb')
   })
@@ -234,7 +308,10 @@ describe('runHook', () => {
   })
 
   it('on a canned reply uses the fixture when no canned candidate fits the ledger', async () => {
-    const miss = { ...reply({ candidates: [cand('bold-claim', UNCITED_NUMBER, ['n1'])] }, 0), canned: true }
+    const miss = {
+      ...reply({ candidates: [cand('bold-claim', UNCITED_NUMBER, ['n1'])] }, 0),
+      canned: true,
+    }
     const { deps, calls } = fakeDeps([miss])
     const out = await runHook(deps, input, { ...base, cannedFixture: canned })
     expect(calls).toHaveLength(1)
@@ -247,18 +324,27 @@ describe('runHook', () => {
   it('logs with the job ids and without the hook text', async () => {
     const { deps, lines } = fakeDeps([answer([good])])
     await runHook(deps, input, base)
-    expect(lines.find((l) => l.msg === 'hook chosen')?.obj).toMatchObject({ jobId: 'job-1', stage: 'studio.hook' })
-    expect(JSON.stringify(lines)).not.toContain('haven\'t been picked')
+    expect(lines.find((l) => l.msg === 'hook chosen')?.obj).toMatchObject({
+      jobId: 'job-1',
+      stage: 'studio.hook',
+    })
+    expect(JSON.stringify(lines)).not.toContain("haven't been picked")
   })
 })
 
 describe('the fixed hook in a script', () => {
   const script = fixtureScript()
-  const hook = { chosen: { text: BOLD, strategy: 'bold-claim', uses: ['n1', 'n2', 'n3'] }, candidates: [], style: 'bold-claim' }
+  const hook = {
+    chosen: { text: BOLD, strategy: 'bold-claim', uses: ['n1', 'n2', 'n3'] },
+    candidates: [],
+    style: 'bold-claim',
+  }
 
   it('accepts a script that starts with the hook and cites its facts', () => {
     const first = { ...script.scenes[0]!, text: `@point ${BOLD} / more`, facts: ['n1', 'n2', 'n3'] }
-    expect(hookPrefixProblems({ ...script, scenes: [first, ...script.scenes.slice(1)] }, hook)).toEqual([])
+    expect(
+      hookPrefixProblems({ ...script, scenes: [first, ...script.scenes.slice(1)] }, hook),
+    ).toEqual([])
   })
 
   it('names a missing prefix and missing fact ids with the hook marker', () => {
@@ -269,7 +355,11 @@ describe('the fixed hook in a script', () => {
   })
 
   it('puts the hook in by hand and keeps the rest of the scene', () => {
-    const first = { ...script.scenes[0]!, text: '@think Intro words here. / @point The agency spoke today.', facts: ['n4'] }
+    const first = {
+      ...script.scenes[0]!,
+      text: '@think Intro words here. / @point The agency spoke today.',
+      facts: ['n4'],
+    }
     const fixed = repairHook({ ...script, scenes: [first, ...script.scenes.slice(1)] }, hook)
     expect(spokenForm(fixed.scenes[0]!.text).startsWith(spokenForm(BOLD))).toBe(true)
     expect(fixed.scenes[0]!.facts).toEqual(['n1', 'n2', 'n3', 'n4'])

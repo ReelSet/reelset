@@ -14,7 +14,7 @@ import type { ItemFacts } from './facts'
 import type { BrollPick } from './pexels'
 import type { ItemForRender } from './store'
 import type { StudioClient } from './studio-client'
-import type { studioCraftJobSchema } from '../../../services/studio/contract/job'
+import { ANGLE_MAX, type studioCraftJobSchema } from '../../../services/studio/contract/job'
 import { AUTHOR_PROMPT_SLOTS } from '../../../services/studio/contract/slots'
 import { PROMPT_CATALOG } from '../../../services/studio/pipeline/prompts'
 
@@ -177,6 +177,40 @@ export function evidenceText(facts: ItemFacts): string | undefined {
   return lines.length > 0 ? lines.join('\n') : undefined
 }
 
+export const STORY_MAX_CHARS = 20_000
+const STORY_HEADING = 'Text of the item itself (article or transcript), saved at ingest:'
+
+/** Ingest's saved article or transcript text, whole chunks in order, within the box's body cap. */
+export function storyText(
+  chunks: readonly string[] | undefined,
+  max = STORY_MAX_CHARS,
+): string | undefined {
+  const kept: string[] = []
+  let used = STORY_HEADING.length
+  for (const raw of chunks ?? []) {
+    const chunk = raw.trim()
+    if (!chunk) continue
+    const room = max - used - 2
+    if (chunk.length > room) {
+      if (kept.length === 0 && room > 0) kept.push(chunk.slice(0, room))
+      break
+    }
+    kept.push(chunk)
+    used += chunk.length + 2
+  }
+  return kept.length > 0 ? [STORY_HEADING, ...kept].join('\n\n') : undefined
+}
+
+/** The item's stats and its own saved text: the story chunk the box's plan reads first. */
+export function jobEvidence(
+  item: Pick<ItemForRender, 'facts' | 'storyChunks'>,
+): string | undefined {
+  const parts = [evidenceText(item.facts), storyText(item.storyChunks)].filter(
+    (part): part is string => Boolean(part),
+  )
+  return parts.length > 0 ? parts.join('\n\n') : undefined
+}
+
 function hasProtocol(value: string, allowed: readonly string[]): boolean {
   try {
     return allowed.includes(new URL(value).protocol)
@@ -243,6 +277,25 @@ export function jobMentions(
   return out
 }
 
+const scriptHookSchema = z.object({ hook: z.string() })
+
+function angleText(raw: string | null | undefined, max: number): string | undefined {
+  const text = raw?.replace(/\s+/g, ' ').trim() ?? ''
+  if (!text) return undefined
+  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}\u2026`
+}
+
+/** The hook and TLDR ingest already wrote, so the box's hook stage can start from them. */
+export function jobAngle(
+  item: Pick<ItemForRender, 'script' | 'tldr'>,
+): NonNullable<StudioJob['angle']> | null {
+  const parsed = scriptHookSchema.safeParse(item.script)
+  const hook = angleText(parsed.success ? parsed.data.hook : null, ANGLE_MAX.hook)
+  const summary = angleText(item.tldr, ANGLE_MAX.summary)
+  if (!hook && !summary) return null
+  return { ...(hook ? { hook } : {}), ...(summary ? { summary } : {}) }
+}
+
 export function buildStudioJob(input: {
   jobId: string
   item: ItemForRender & { source: Source }
@@ -250,7 +303,8 @@ export function buildStudioJob(input: {
   broll: readonly BrollPick[]
 }): StudioJob {
   const { item, resolved } = input
-  const evidence = evidenceText(item.facts)
+  const evidence = jobEvidence(item)
+  const angle = jobAngle(item)
   return {
     jobId: input.jobId,
     itemId: item.id,
@@ -261,6 +315,7 @@ export function buildStudioJob(input: {
     images: jobImages(item),
     broll: jobBroll(input.broll),
     ...mentionsField(item),
+    ...(angle ? { angle } : {}),
     profile: resolved.profile,
     models: resolved.models,
     prompts: resolved.prompts,
