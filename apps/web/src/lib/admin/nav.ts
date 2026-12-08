@@ -14,6 +14,7 @@ export const ADMIN_ROUTES = {
   generate: '/admin/generate',
   instagram: '/admin/instagram',
   instagramInsights: '/admin/instagram/insights',
+  learning: '/admin/instagram/learning',
   reelVersion: '/admin/reel-version',
   settings: '/admin/settings',
   director: '/admin/director',
@@ -56,6 +57,7 @@ export const PIPELINE_TABS: readonly AdminTab[] = [
 export const INSTAGRAM_TABS: readonly AdminTab[] = [
   { href: ADMIN_ROUTES.instagram, label: 'Queue' },
   { href: ADMIN_ROUTES.instagramInsights, label: 'Insights' },
+  { href: ADMIN_ROUTES.learning, label: 'Learning' },
 ]
 
 export const SETTINGS_TABS: readonly AdminTab[] = [

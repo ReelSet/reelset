@@ -74,7 +74,7 @@ export type ApprovedSuggestion = {
   decidedAt: Date
 }
 
-export type DecisionResult = { ok: boolean; message: string }
+export type DecisionResult = { ok: true; message: string } | { ok: false; message: string }
 
 const json = (value: unknown) => JSON.stringify(value ?? null)
 

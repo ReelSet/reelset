@@ -87,11 +87,11 @@ describe('settings form', () => {
     return found
   }
 
-  it('covers every SETTINGS entry between this page and the director page, leaving gate_ keys to the gate page', () => {
+  it('covers every SETTINGS entry between this page and the director page, leaving gate_ keys to the gate page and learning_ keys to the learning page', () => {
     expect([...settingFields(), ...directorSettingFields()].map((f) => f.def.key).sort()).toEqual(
       Object.values(SETTINGS)
         .map((s) => s.key)
-        .filter((key) => !key.startsWith(GATE_SETTING_KEY_PREFIX))
+        .filter((key) => !key.startsWith(GATE_SETTING_KEY_PREFIX) && !key.startsWith('learning_'))
         .sort(),
     )
     expect(settingFields().some((f) => f.def.key.startsWith(GATE_SETTING_KEY_PREFIX))).toBe(false)

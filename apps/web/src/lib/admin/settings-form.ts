@@ -160,7 +160,9 @@ function settingField(name: keyof typeof SETTINGS): SettingField {
 }
 
 const DIRECTOR_KEY_PREFIX = 'director_'
-const OWN_PAGE_KEY_PREFIXES = [DIRECTOR_KEY_PREFIX, GATE_SETTING_KEY_PREFIX]
+// The learning loop's run stamp and "Run now" flag are driven from the Learning page.
+const LEARNING_KEY_PREFIX = 'learning_'
+const OWN_PAGE_KEY_PREFIXES = [DIRECTOR_KEY_PREFIX, GATE_SETTING_KEY_PREFIX, LEARNING_KEY_PREFIX]
 
 // Director and gate settings have their own pages (long text, objects); the generic form cannot edit those.
 export function settingFields(): SettingField[] {
