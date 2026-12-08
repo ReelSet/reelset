@@ -78,6 +78,23 @@ describe('the worker payload matches the box contract', () => {
     expect(parsed.promptSet).toBe('b'.repeat(64))
   })
 
+  it('sends itemKind from the item, and the box accepts it', () => {
+    const job = buildStudioJob({
+      jobId: 'rabc',
+      item: { ...item, kind: 'repo', source: 'github' },
+      resolved: makeResolved(),
+      broll: [],
+    })
+    expect(studioCraftJobSchema.parse(job).itemKind).toBe('repo')
+    const none = buildStudioJob({
+      jobId: 'rabc',
+      item: { ...item, kind: null, source: 'github' },
+      resolved: makeResolved(),
+      broll: [],
+    })
+    expect('itemKind' in none).toBe(false)
+  })
+
   it('sends the ingest hook and TLDR as the angle, and the box accepts it', () => {
     const job = buildStudioJob({
       jobId: 'rabc',

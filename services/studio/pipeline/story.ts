@@ -4,7 +4,13 @@ import type { LlmReply, LlmRequest, StageDeps } from './deps'
 import { newsDocuments } from './facts'
 import { hookSentences } from './hook'
 import { extractJson } from './json'
-import { renderPrompt, renderPromptSet, type PromptSet } from './prompts'
+import {
+  KIND_PROMPT_NAMES,
+  renderPrompt,
+  renderPromptSet,
+  type ItemKind,
+  type PromptSet,
+} from './prompts'
 import { isSoftProblem, parseScript, spokenWords, studioScriptProblems } from './script'
 import { POSES } from './script-rules'
 import {
@@ -326,16 +332,28 @@ function repairPrompt(prompts: PromptSet, task: string, previous: string, proble
 }
 
 /** One call over every scraped source: find the story and tell it. No plan, no critic. */
+/**
+ * The writer's system rows: the method's base row, then the item kind's guidance block when that
+ * row exists, then the format. A missing block is not an error: the kind blocks are optional rows.
+ */
+export function writeSystemNames(deps: StageDeps, base: string, kind?: ItemKind): string[] {
+  if (!kind) return [base, 'studio.story.format']
+  const block = KIND_PROMPT_NAMES[kind]
+  if (Object.hasOwn(deps.prompts, block)) return [base, block, 'studio.story.format']
+  deps.log.info({ kind }, 'kind_block_missing')
+  return [base, 'studio.story.format']
+}
+
 export async function runSimple(
   deps: StageDeps,
-  input: { title: string; docs: StoryDoc[] },
+  input: { title: string; docs: StoryDoc[]; kind?: ItemKind },
 ): Promise<StoryRun> {
   const { prompts } = deps
   const spend = new Spend(deps.llm)
   deps.log.info({ docs: input.docs.length, method: 'simple' }, 'story start')
   const system = renderPromptSet(
     prompts,
-    ['studio.simple.system', 'studio.story.format'],
+    writeSystemNames(deps, 'studio.simple.system', input.kind),
     formatVars(),
   )
   const task = renderPrompt(prompts, 'studio.simple.task', {
@@ -440,7 +458,7 @@ function rewritten(current: string, answer: Record<string, unknown> | null): str
  */
 export async function runComplex(
   deps: StageDeps,
-  input: { title: string; docs: StoryDoc[]; explain?: ExplainFn },
+  input: { title: string; docs: StoryDoc[]; explain?: ExplainFn; kind?: ItemKind },
 ): Promise<StoryRun> {
   const { prompts } = deps
   const log = deps.log.child({ method: 'complex' })
@@ -476,7 +494,7 @@ export async function runComplex(
 
   const writeSystem = renderPromptSet(
     prompts,
-    ['studio.complex.write.system', 'studio.story.format'],
+    writeSystemNames(deps, 'studio.complex.write.system', input.kind),
     vars,
   )
   const writeTask = renderPrompt(prompts, 'studio.complex.write.task', {
@@ -549,7 +567,13 @@ export async function runComplex(
 
 export function runStory(
   deps: StageDeps,
-  input: { method: StoryMethod; title: string; docs: StoryDoc[]; explain?: ExplainFn },
+  input: {
+    method: StoryMethod
+    title: string
+    docs: StoryDoc[]
+    explain?: ExplainFn
+    kind?: ItemKind
+  },
 ): Promise<StoryRun> {
   return input.method === 'complex' ? runComplex(deps, input) : runSimple(deps, input)
 }

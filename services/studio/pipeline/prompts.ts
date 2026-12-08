@@ -158,6 +158,22 @@ export const PROMPT_CATALOG = {
 
 export type PromptName = keyof typeof PROMPT_CATALOG
 
+export const ITEM_KINDS = ['repo', 'video', 'article', 'discussion'] as const
+export type ItemKind = (typeof ITEM_KINDS)[number]
+
+/** One short guidance block per item kind, composed into the write step when its row exists. */
+export const KIND_PROMPT_NAMES = {
+  repo: 'studio.kind.repo',
+  video: 'studio.kind.video',
+  article: 'studio.kind.article',
+  discussion: 'studio.kind.discussion',
+} as const satisfies Record<ItemKind, string>
+
+/** Known rows that a job may lack: never reported missing, never required by the payload check. */
+export const OPTIONAL_PROMPT_CATALOG: Record<string, readonly string[]> = Object.fromEntries(
+  Object.values(KIND_PROMPT_NAMES).map((name) => [name, []]),
+)
+
 const PLACEHOLDER = /\{\{([A-Za-z][A-Za-z0-9]*)\}\}/g
 
 export function renderPrompt(prompts: PromptSet, name: string, vars: PromptVars = {}): string {
@@ -187,8 +203,11 @@ export type PromptSetReport = {
 
 /** Compares a set with the catalog. Names and variables only, never text. */
 export function checkPromptSet(prompts: PromptSet): PromptSetReport {
-  const known = new Map<string, readonly string[]>(Object.entries(PROMPT_CATALOG))
-  const missing = [...known.keys()].filter((name) => !Object.hasOwn(prompts, name))
+  const known = new Map<string, readonly string[]>([
+    ...Object.entries(PROMPT_CATALOG),
+    ...Object.entries(OPTIONAL_PROMPT_CATALOG),
+  ])
+  const missing = Object.keys(PROMPT_CATALOG).filter((name) => !Object.hasOwn(prompts, name))
   const unknown = Object.keys(prompts).filter((name) => !known.has(name))
   const badVars: PromptSetReport['badVars'] = []
   for (const [name, declared] of known) {

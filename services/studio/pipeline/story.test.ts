@@ -349,3 +349,48 @@ describe('withBackground', () => {
     expect(added.every((d) => d.background && d.text.length === 4_000)).toBe(true)
   })
 })
+
+describe('kind guidance block', () => {
+  const kindPrompts = fakePromptSet({ 'studio.kind.repo': '[KIND-REPO]\n' })
+
+  it('complex write system includes the kind block for the item kind', async () => {
+    const { deps: d, calls } = deps((req) => {
+      if (req.label === 'studio.complex.angles') return JSON.stringify({ angles: [], winner: '' })
+      if (req.label === 'studio.complex.hooks') return JSON.stringify({ hooks: [], pick: '' })
+      if (req.label === 'studio.complex.retention')
+        return JSON.stringify({ scores: [], script: draft() })
+      if (req.label === 'studio.complex.factcheck')
+        return JSON.stringify({ checks: [], script: draft() })
+      return JSON.stringify(draft())
+    })
+    await runComplex({ ...d, prompts: kindPrompts }, { title: 't', docs: DOCS, kind: 'repo' })
+    const write = calls.find((c) => c.label === 'studio.complex.write')!
+    expect(write.system).toContain('[KIND-REPO]')
+    expect(write.system.indexOf('[KIND-REPO]')).toBeGreaterThan(
+      write.system.indexOf('[fake studio.complex.write.system]'),
+    )
+    expect(write.system.indexOf('[KIND-REPO]')).toBeLessThan(
+      write.system.indexOf('[fake studio.story.format]'),
+    )
+    for (const other of calls.filter((c) => c.label !== 'studio.complex.write')) {
+      expect(other.system).not.toContain('[KIND-REPO]')
+    }
+  })
+
+  it('simple system includes the kind block', async () => {
+    const { deps: d, calls } = deps(() => JSON.stringify(draft()))
+    await runSimple({ ...d, prompts: kindPrompts }, { title: 't', docs: DOCS, kind: 'repo' })
+    expect(calls[0]!.system).toContain('[KIND-REPO]')
+  })
+
+  it('missing kind block writes without it', async () => {
+    const { deps: d, calls } = deps(() => JSON.stringify(draft()))
+    const run = await runSimple(
+      { ...d, prompts: kindPrompts },
+      { title: 't', docs: DOCS, kind: 'video' },
+    )
+    expect(run.script.title).toBe('the port that would not stop')
+    expect(calls[0]!.system).not.toContain('KIND')
+  })
+})
+

@@ -4,6 +4,7 @@ import {
   MissingPromptError,
   MissingPromptVarError,
   PROMPT_CATALOG,
+  KIND_PROMPT_NAMES,
   checkPromptSet,
   renderPrompt,
   renderPromptSet,
@@ -94,3 +95,26 @@ describe('prompt catalog and checkPromptSet', () => {
     expect(JSON.stringify(report)).not.toContain('PRIVATE')
   })
 })
+
+describe('kind guidance blocks', () => {
+  it('are known to checkPromptSet but never reported missing', () => {
+    expect(checkPromptSet(fakePromptSet()).missing).toEqual([])
+    const withKinds = fakePromptSet({
+      'studio.kind.repo': 'a',
+      'studio.kind.video': 'b',
+      'studio.kind.article': 'c',
+      'studio.kind.discussion': 'd',
+    })
+    expect(checkPromptSet(withKinds)).toEqual({ missing: [], unknown: [], badVars: [] })
+  })
+
+  it('name one block per item kind', () => {
+    expect(KIND_PROMPT_NAMES).toEqual({
+      repo: 'studio.kind.repo',
+      video: 'studio.kind.video',
+      article: 'studio.kind.article',
+      discussion: 'studio.kind.discussion',
+    })
+  })
+})
+

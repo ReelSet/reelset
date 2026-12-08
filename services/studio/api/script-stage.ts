@@ -179,6 +179,7 @@ async function storyStage(
     method,
     title: job.title,
     docs,
+    ...(job.itemKind ? { kind: job.itemKind } : {}),
     ...(method === 'complex' ? { explain } : {}),
   })
   ctx.trace.setPlan({ method, ...run.notes })

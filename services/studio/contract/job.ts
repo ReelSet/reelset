@@ -164,6 +164,8 @@ export const studioCraftJobSchema = z.strictObject({
   canonicalUrl: z.url(),
   title: z.string().min(1).max(500),
   source: z.enum(SOURCES),
+  /** The item's kind; picks the optional `studio.kind.*` guidance block for the writer. */
+  itemKind: z.enum(['repo', 'video', 'article', 'discussion']).optional(),
   evidence: z.string().optional(),
   /** Every page the item was mentioned on; the research reads them next to the canonical url. */
   mentions: z.array(jobMentionSchema).max(MAX_JOB_MENTIONS).optional(),

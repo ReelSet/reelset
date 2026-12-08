@@ -274,6 +274,20 @@ describe('createScriptStage script methods', () => {
     expect(docs).toEqual([{ url: 'https://nist.gov/a', title: 'NIST', text: 'text' }])
   })
 
+  it('passes the job item kind to the story writer, and nothing when the job has none', async () => {
+    const ctx = withMethod('complex')
+    ctx.job.itemKind = 'discussion'
+    const p = pipeline([])
+    await createScriptStage({ research: research(storyEvidence), pipeline: p })(ctx)
+    expect(vi.mocked(p.runStory).mock.calls[0]![1].kind).toBe('discussion')
+
+    const q = pipeline([])
+    await createScriptStage({ research: research(storyEvidence), pipeline: q })(
+      withMethod('simple'),
+    )
+    expect('kind' in vi.mocked(q.runStory).mock.calls[0]![1]).toBe(false)
+  })
+
   it('keeps the lesson pipeline when the profile names no method', async () => {
     const order: string[] = []
     await createScriptStage({ research: research(), pipeline: pipeline(order) })(

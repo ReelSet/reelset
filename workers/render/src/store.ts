@@ -6,6 +6,7 @@ import {
   type DirectorMeta,
   type Database,
   type ItemImage,
+  type ItemKind,
   type ItemStatus,
   type Logger,
   type RenderStatus,
@@ -29,6 +30,8 @@ import { endSources } from './end-sources'
 export type ItemForRender = {
   id: string
   title: string
+  /** repo, video, article or discussion; picks the writer's guidance block on the studio box. */
+  kind?: ItemKind | null
   status: ItemStatus
   script: unknown
   /** Ingest's summary; craft sends it to the box with the script hook. */
@@ -162,6 +165,7 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
         .select([
           'id',
           'title',
+          'kind',
           'status',
           'script',
           'tldr',
@@ -205,6 +209,7 @@ export function createRenderStore(db: Database, log: Logger): RenderStore {
       return {
         id: item.id,
         title: item.title,
+        kind: item.kind,
         status: item.status,
         script: item.script,
         tldr: item.tldr,

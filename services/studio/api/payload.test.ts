@@ -93,3 +93,12 @@ describe('scriptPromptSet', () => {
     expect(set['studio.plan.task']).toContain('studio.plan.task')
   })
 })
+
+describe('itemKind', () => {
+  it('is optional and must be a known item kind', () => {
+    expect(ok(makeJob()).itemKind).toBeUndefined()
+    expect(ok(makeJob({ itemKind: 'repo' })).itemKind).toBe('repo')
+    expect(issues(makeJob({ itemKind: 'foo' })).join()).toMatch(/itemKind/)
+  })
+})
+

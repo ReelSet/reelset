@@ -311,6 +311,7 @@ export function buildStudioJob(input: {
     canonicalUrl: item.canonicalUrl,
     title: containerTitle(item.title).slice(0, TITLE_MAX),
     source: item.source,
+    ...(item.kind ? { itemKind: item.kind } : {}),
     ...(evidence ? { evidence } : {}),
     images: jobImages(item),
     broll: jobBroll(input.broll),
