@@ -26,6 +26,8 @@ export type LearningReel = {
   shares: number | null
   saves: number | null
   method: string | null
+  /** The craft profile that made the reel (name@version), from the render's meta. */
+  profile: string | null
   prompts: PromptUse[]
   permalink: string | null
 }
@@ -110,7 +112,7 @@ export type BeforeAfter = {
 
 /**
  * Median 3-day views of reels made with the version before a change vs the version it brought.
- * `mixed` when any other script prompt also differs between the two groups, so the change cannot
+ * `mixed` when the craft profile or any other script prompt differs between the two groups, so the change cannot
  * take all the credit.
  */
 export function beforeAfter(
@@ -127,10 +129,13 @@ export function beforeAfter(
   const after = pool.filter((r) => versionOf(r, change.promptName) === change.appliedVersion)
   const others = new Set([...before, ...after].flatMap((r) => r.prompts.map((p) => p.name)))
   others.delete(change.promptName)
-  const mixed = [...others].some((name) => {
-    const seen = new Set([...before, ...after].map((r) => versionOf(r, name)))
-    return seen.size > 1
-  })
+  const profiles = new Set([...before, ...after].map((r) => r.profile))
+  const mixed =
+    profiles.size > 1 ||
+    [...others].some((name) => {
+      const seen = new Set([...before, ...after].map((r) => versionOf(r, name)))
+      return seen.size > 1
+    })
   const side = (group: LearningReel[]) => ({
     median: median(group.map((r) => r.views3d!)),
     n: group.length,

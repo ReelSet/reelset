@@ -25,6 +25,7 @@ function reel(n: number, over: Partial<LearningReel> = {}): LearningReel {
     shares: null,
     saves: null,
     method: 'complex',
+    profile: 'craft-ds@4',
     prompts: [],
     permalink: null,
     ...over,
@@ -154,6 +155,14 @@ describe('beforeAfter', () => {
     const reels = [
       ...Array.from({ length: 8 }, (_, i) => made(100 + i, 2, 100, [{ name: W, version: 1 }])),
       ...Array.from({ length: 8 }, (_, i) => made(i, 3, 200, [{ name: W, version: 2 }])),
+    ]
+    expect(beforeAfter(reels, change).mixed).toBe(true)
+  })
+
+  it('is mixed when the craft profile changed between the groups', () => {
+    const reels = [
+      ...Array.from({ length: 8 }, (_, i) => ({ ...made(100 + i, 2, 100), profile: 'craft-ds@3' })),
+      ...Array.from({ length: 8 }, (_, i) => ({ ...made(i, 3, 200), profile: 'craft-ds@4' })),
     ]
     expect(beforeAfter(reels, change).mixed).toBe(true)
   })

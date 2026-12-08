@@ -141,7 +141,7 @@ describe('views_3d snapshot', () => {
     })
     await setPostInsights(db, 'a', { views: 500, reach: 9, saves: 0, shares: 0 })
     expect(seen[0]).toMatch(
-      /"views_3d" = coalesce\("views_3d", case when "posted_at" between now\(\) - interval '120 hours' and now\(\) - interval '72 hours' then \$\d+ end\)/,
+      /"views_3d" = coalesce\("views_3d", case when "posted_at" between now\(\) - interval '120 hours' and now\(\) - interval '72 hours' then \$\d+::int end\)/,
     )
     expect(seen[0]).toMatch(/"views_3d_at" = case when "views_3d" is null and "posted_at" between/)
   })

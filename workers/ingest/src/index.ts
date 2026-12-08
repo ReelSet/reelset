@@ -22,6 +22,8 @@ import { isAuthorized, runSelfcheck } from './selfcheck'
 
 const INGEST_CRON = '0 * * * *'
 const RECONCILE_CRON = '*/5 * * * *'
+// Its own hourly tick, so a long model call never shares the 15-minute cron budget with ingest.
+const LEARNING_CRON = '30 * * * *'
 
 function makeLogger(env: Env): Logger {
   const level = (env.LOG_LEVEL ?? 'info') as Parameters<typeof createLogger>[0]['level']
@@ -92,9 +94,12 @@ async function onLearningTick(env: Env, log: Logger): Promise<void> {
             return object ? object.json() : null
           },
         },
+        // One attempt with a long timeout: a retried Opus call is billed twice and can outlive the cron.
         llm: createClaudeClient(env.CLAUDE_API_KEY, LEARNING_MODEL, l, {
           effort: 'high',
-          maxOutputTokens: 16_000,
+          maxOutputTokens: 20_000,
+          maxRetries: 0,
+          timeoutMs: 540_000,
         }),
         model: LEARNING_MODEL,
       })
@@ -181,13 +186,8 @@ export default {
     const log = makeLogger(env).child({ cron: controller.cron })
     const startedAt = performance.now()
     try {
-      if (controller.cron === INGEST_CRON) {
-        try {
-          await onIngestCron(env, log)
-        } finally {
-          await onLearningTick(env, log)
-        }
-      }
+      if (controller.cron === INGEST_CRON) await onIngestCron(env, log)
+      else if (controller.cron === LEARNING_CRON) await onLearningTick(env, log)
       else if (controller.cron === RECONCILE_CRON) await onReconcileCron(env, log)
       else log.warn('unknown cron expression, ignoring')
       log.info({ durationMs: Math.round(performance.now() - startedAt) }, 'scheduled run complete')

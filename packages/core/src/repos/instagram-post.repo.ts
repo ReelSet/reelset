@@ -674,7 +674,7 @@ const SNAPSHOT_AGE = sql`"posted_at" between now() - interval '120 hours' and no
 
 function views3dSnapshot(views: number) {
   return {
-    views_3d: sql<number>`coalesce("views_3d", case when ${SNAPSHOT_AGE} then ${views} end)`,
+    views_3d: sql<number>`coalesce("views_3d", case when ${SNAPSHOT_AGE} then ${views}::int end)`,
     views_3d_at: sql<Date>`case when "views_3d" is null and ${SNAPSHOT_AGE} then now() else "views_3d_at" end`,
   }
 }

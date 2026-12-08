@@ -23,6 +23,7 @@ function row(n: number, over: Partial<ReelRow> = {}): ReelRow {
     saves: 0,
     permalink: `https://instagram.com/reel/${n}`,
     traceKey: `traces/i${n}/k.json`,
+    profile: 'craft-ds@4',
     prompts: [{ name: 'studio.complex.hooks.system', version: 2 }],
     ...over,
   }
@@ -215,6 +216,16 @@ describe('runLearning', () => {
     expect(out).toMatchObject({ status: 'failed' })
     expect(h.saved[0]!.report.error).toBe('bad_model_output')
     expect(h.spends).toHaveLength(1)
+  })
+
+  it('a thrown model call saves a failed report instead of nothing', async () => {
+    const h = harness()
+    h.deps.llm.generate = async () => {
+      throw new Error('timeout SENTINEL-NOT-LOGGED-PROMPT')
+    }
+    const out = await runLearning(h.deps)
+    expect(out).toMatchObject({ ran: true, status: 'failed', suggestions: 0 })
+    expect(h.saved[0]!.report).toMatchObject({ status: 'failed', error: 'model_call_failed' })
   })
 
   it('a missing analyst prompt saves failed without calling the model', async () => {

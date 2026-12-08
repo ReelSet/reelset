@@ -25,6 +25,11 @@ describe('checkSuggestion', () => {
     expect(checkSuggestion(sug(edit), LIVE, ALLOWED)).toEqual({ ok: false, reason: 'placeholders' })
   })
 
+  it('rejects a placeholder the live text does not have', () => {
+    const edit = LIVE.content.replace('plain words', 'plain words for {{seconds}}')
+    expect(checkSuggestion(sug(edit), LIVE, ALLOWED)).toEqual({ ok: false, reason: 'placeholders' })
+  })
+
   it('rejects a text more than 30% longer or shorter', () => {
     const longer = LIVE.content + ' x'.repeat(Math.ceil(LIVE.content.length * 0.16))
     expect(checkSuggestion(sug(longer), LIVE, ALLOWED)).toEqual({ ok: false, reason: 'length' })

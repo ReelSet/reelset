@@ -290,7 +290,14 @@ export async function runLearning(deps: LearningDeps): Promise<LearningOutcome> 
     byKind,
     lastChange: beforeAfterNote,
   })
-  const reply = await deps.llm.generate({ system: analyst, user })
+  let reply: Awaited<ReturnType<LlmClient['generate']>>
+  try {
+    reply = await deps.llm.generate({ system: analyst, user })
+  } catch (err) {
+    // The error text can echo the request, so only its name is logged.
+    log.warn({ errName: err instanceof Error ? err.name : typeof err }, 'learning model call failed')
+    return save({ ...counts, status: 'failed', error: 'model_call_failed', reels: reelsNote })
+  }
   const costUsd = claudeCostUsd(deps.model, reply.usage)
   await store.recordSpend({
     category: 'llm',
@@ -390,7 +397,11 @@ export function createLearningStore(db: Database, log: Logger): LearningStore {
         .where(sql<boolean>`r.pipeline_meta ->> 'pipeline' = 'studio-craft'`)
         .execute()
       return rows.map((r) => {
-        const meta = (r.pipeline_meta ?? {}) as { traceKey?: unknown; prompts?: unknown }
+        const meta = (r.pipeline_meta ?? {}) as {
+          traceKey?: unknown
+          prompts?: unknown
+          profile?: unknown
+        }
         const prompts: PromptUse[] = Array.isArray(meta.prompts)
           ? meta.prompts.flatMap((p: { name?: unknown; version?: unknown }) =>
               typeof p?.name === 'string' &&
@@ -413,6 +424,7 @@ export function createLearningStore(db: Database, log: Logger): LearningStore {
           saves: r.saves,
           permalink: r.permalink,
           traceKey: typeof meta.traceKey === 'string' ? meta.traceKey : null,
+          profile: typeof meta.profile === 'string' ? meta.profile : null,
           prompts,
         }
       })

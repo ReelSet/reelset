@@ -9,7 +9,7 @@
   "routes": [{ "pattern": "ingest.reelset.app", "custom_domain": true }],
   "observability": { "enabled": true },
   "triggers": {
-    "crons": ["0 * * * *", "*/5 * * * *"],
+    "crons": ["0 * * * *", "*/5 * * * *", "30 * * * *"],
   },
   "queues": {
     "producers": [

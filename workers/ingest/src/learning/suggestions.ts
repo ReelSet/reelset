@@ -47,9 +47,11 @@ export function checkSuggestion(
     return { ok: false, reason: 'not_allowed' }
   }
   if (s.newContent === live.content) return { ok: false, reason: 'unchanged' }
+  // Same set both ways: a dropped one loses data, a new one has no value and breaks every job.
   const next = placeholders(s.newContent)
-  for (const name of placeholders(live.content)) {
-    if (!next.has(name)) return { ok: false, reason: 'placeholders' }
+  const current = placeholders(live.content)
+  if (next.size !== current.size || [...current].some((name) => !next.has(name))) {
+    return { ok: false, reason: 'placeholders' }
   }
   const change = Math.abs(s.newContent.length - live.content.length) / live.content.length
   if (change > MAX_LENGTH_CHANGE) return { ok: false, reason: 'length' }
