@@ -544,3 +544,21 @@ export {
   type GateStats,
   type GateVerdictCounts,
 } from './repos/gate.repo'
+export {
+  decideSuggestion,
+  getLearningReport,
+  insertLearningReport,
+  insertSuggestions,
+  latestApprovedSuggestion,
+  listLearningReports,
+  rollbackSuggestion,
+  type ApprovedSuggestion,
+  type DecisionResult,
+  type LearningReportListRow,
+  type LearningReportRow,
+  type LearningReportStatus,
+  type NewLearningReport,
+  type NewSuggestion,
+  type SuggestionRow,
+  type SuggestionStatus,
+} from './repos/learning.repo'

@@ -131,3 +131,28 @@ describe('listInstagramPerformance', () => {
     expect(bound).toEqual(['posted', 14, 0])
   })
 })
+
+describe('views_3d snapshot', () => {
+  it('is set once, only for posts 72 to 120 hours old', async () => {
+    const seen: string[] = []
+    const { db } = fakeDb((sql) => {
+      seen.push(sql)
+      return []
+    })
+    await setPostInsights(db, 'a', { views: 500, reach: 9, saves: 0, shares: 0 })
+    expect(seen[0]).toMatch(
+      /"views_3d" = coalesce\("views_3d", case when "posted_at" between now\(\) - interval '120 hours' and now\(\) - interval '72 hours' then \$\d+ end\)/,
+    )
+    expect(seen[0]).toMatch(/"views_3d_at" = case when "views_3d" is null and "posted_at" between/)
+  })
+
+  it('is left alone when there are no views', async () => {
+    const seen: string[] = []
+    const { db } = fakeDb((sql) => {
+      seen.push(sql)
+      return []
+    })
+    await setPostInsights(db, 'a', { views: null, reach: null, saves: null, shares: null })
+    expect(seen[0]).not.toMatch(/views_3d/)
+  })
+})

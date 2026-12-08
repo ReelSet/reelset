@@ -241,6 +241,8 @@ model InstagramPost {
   shares            Int?
   statsAt           DateTime?               @map("stats_at") @db.Timestamptz(6)
   insightsAt        DateTime?               @map("insights_at") @db.Timestamptz(6)
+  views3d           Int?                    @map("views_3d")
+  views3dAt         DateTime?               @map("views_3d_at") @db.Timestamptz(6)
 
   item Item @relation(fields: [itemId], references: [id], onDelete: Cascade)
 
@@ -698,4 +700,51 @@ model GateDecision {
   @@index([itemId, createdAt(sort: Desc)], map: "gate_decision_item_created_idx")
   @@index([verdict, createdAt(sort: Desc)], map: "gate_decision_verdict_created_idx")
   @@map("gate_decision")
+}
+
+// Weekly analysis of posted craft reels by Instagram views. RLS on, service role only.
+model LearningReport {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  windowStart DateTime @map("window_start") @db.Timestamptz(6)
+  windowEnd   DateTime @map("window_end") @db.Timestamptz(6)
+  method      String   @db.VarChar(16)
+  reelCount   Int      @map("reel_count")
+  skipped     Int      @default(0)
+  status      String   @db.VarChar(20)
+  patterns    Json     @default("[]")
+  reels       Json     @default("[]")
+  beforeAfter Json?    @map("before_after")
+  dropped     Json     @default("[]")
+  costUsd     Decimal  @default(0) @map("cost_usd") @db.Decimal(12, 6)
+  error       String?
+
+  suggestions PromptSuggestion[]
+
+  @@index([createdAt(sort: Desc)], map: "learning_report_created_idx")
+  @@map("learning_report")
+}
+
+// A proposed new version of one script prompt; text is private (DB only, like studio_prompt).
+model PromptSuggestion {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId          String    @map("report_id") @db.Uuid
+  promptName        String    @map("prompt_name") @db.VarChar(80)
+  baseVersion       Int       @map("base_version")
+  baseSha256        String    @map("base_sha256") @db.Char(64)
+  content           String
+  sha256            String    @db.Char(64)
+  why               String
+  patternRefs       Json      @default("[]") @map("pattern_refs")
+  status            String    @default("pending") @db.VarChar(12)
+  decidedAt         DateTime? @map("decided_at") @db.Timestamptz(6)
+  decidedBy         String?   @map("decided_by") @db.VarChar(255)
+  appliedVersion    Int?      @map("applied_version")
+  rolledBackVersion Int?      @map("rolled_back_version")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  report LearningReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt], map: "prompt_suggestion_status_created_idx")
+  @@map("prompt_suggestion")
 }

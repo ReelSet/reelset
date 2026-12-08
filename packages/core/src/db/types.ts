@@ -195,6 +195,8 @@ export type InstagramPost = {
   shares: number | null
   stats_at: Timestamp | null
   insights_at: Timestamp | null
+  views_3d: number | null
+  views_3d_at: Timestamp | null
 }
 export type Item = {
   id: Generated<string>
@@ -247,6 +249,22 @@ export type ItemView = {
   viewer_key: string
   day: Timestamp
   created_at: Generated<Timestamp>
+}
+export type LearningReport = {
+  id: Generated<string>
+  created_at: Generated<Timestamp>
+  window_start: Timestamp
+  window_end: Timestamp
+  method: string
+  reel_count: number
+  skipped: Generated<number>
+  status: string
+  patterns: Generated<unknown>
+  reels: Generated<unknown>
+  before_after: unknown | null
+  dropped: Generated<unknown>
+  cost_usd: Generated<string>
+  error: string | null
 }
 export type Like = {
   profile_id: string
@@ -302,6 +320,23 @@ export type ProfileAvatar = {
   content_type: string
   bytes: Buffer
   updated_at: Generated<Timestamp>
+}
+export type PromptSuggestion = {
+  id: Generated<string>
+  report_id: string
+  prompt_name: string
+  base_version: number
+  base_sha256: string
+  content: string
+  sha256: string
+  why: string
+  pattern_refs: Generated<unknown>
+  status: Generated<string>
+  decided_at: Timestamp | null
+  decided_by: string | null
+  applied_version: number | null
+  rolled_back_version: number | null
+  created_at: Generated<Timestamp>
 }
 export type ReelRequest = {
   id: Generated<string>
@@ -391,11 +426,13 @@ export type DB = {
   item: Item
   item_event: ItemEvent
   item_view: ItemView
+  learning_report: LearningReport
   like: Like
   llm_model: LlmModel
   mention: Mention
   profile: Profile
   profile_avatar: ProfileAvatar
+  prompt_suggestion: PromptSuggestion
   reel_request: ReelRequest
   render: Render
   save: Save

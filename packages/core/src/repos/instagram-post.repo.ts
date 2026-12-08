@@ -653,6 +653,7 @@ export async function setPostInsights(
   id: string,
   insights: PostInsights | null,
 ): Promise<void> {
+  const views = insights?.views ?? null
   await db
     .updateTable('instagram_post')
     .set({
@@ -661,9 +662,21 @@ export async function setPostInsights(
       saves: kept(insights?.saves),
       shares: kept(insights?.shares),
       insights_at: sql`now()`,
+      ...(views === null ? {} : views3dSnapshot(views)),
     })
     .where('id', '=', id)
     .execute()
+}
+
+// Views keep growing with age, so the learning loop compares reels at one fixed age. A post first
+// read after 120 hours keeps no snapshot rather than a later, inflated one.
+const SNAPSHOT_AGE = sql`"posted_at" between now() - interval '120 hours' and now() - interval '72 hours'`
+
+function views3dSnapshot(views: number) {
+  return {
+    views_3d: sql<number>`coalesce("views_3d", case when ${SNAPSHOT_AGE} then ${views} end)`,
+    views_3d_at: sql<Date>`case when "views_3d" is null and ${SNAPSHOT_AGE} then now() else "views_3d_at" end`,
+  }
 }
 
 export const INSTAGRAM_PERFORMANCE_SINCE_DAYS = 60
