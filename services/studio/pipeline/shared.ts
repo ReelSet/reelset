@@ -180,6 +180,7 @@ const OPENERS = new Set(
     'tell call open close lock hit press click see run move switch swap update plan start build write ' +
     'read find get put grab hold sit trust ignore forget add drop pay bet guess count wonder hope ' +
     'follow share yes right tonight oh hey ok sorry exactly honestly really actually basically frankly plus alright anyway ' +
+    'nope yep yeah nah wow whoa huh ' +
     'mr mrs ms dr prof st jr sr vs ' +
     NUMBER_WORDS.join(' ')
   ).split(' '),
@@ -402,4 +403,3 @@ export function untrusted(label: string, url: string, text: string): string {
   const safe = text.replace(/<(\s*\/?\s*)untrusted_source/gi, '&lt;$1untrusted_source')
   return `<untrusted_source label="${attr(label)}" url="${attr(url)}">\n${safe}\n</untrusted_source>`
 }
-

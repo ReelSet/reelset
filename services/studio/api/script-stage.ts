@@ -9,7 +9,7 @@ import { runPlan } from '../pipeline/plan'
 import { runScript } from '../pipeline/script'
 import { STUDIO_LIMITS, type FactLedger, type NewsEvidence } from '../pipeline/shared'
 import { referenceLinksFor } from '../pipeline/speech'
-import { runStory, storyDocuments, type StoryMethod } from '../pipeline/story'
+import { runStory, storyDocuments, type ExplainFn, type StoryMethod } from '../pipeline/story'
 import { canonicalSource, type ResearchClient } from './research'
 import type { ResearchFn } from '../pipeline/deps'
 
@@ -17,6 +17,7 @@ const MAX_SUBTITLE = 100
 const MIN_FACTS = 8
 const HOOK_CANDIDATES = 8
 const BACKGROUND = { maxPages: 8, dumpChars: 120_000 }
+const EXPLAIN_BACKGROUND = { maxPages: 4, dumpChars: 20_000 }
 const WRITER_LABELS = new Set([
   'studio.script',
   'studio.critic.rewrite',
@@ -160,11 +161,26 @@ async function storyStage(
   sdeps: StageDeps,
   method: StoryMethod,
   evidence: NewsEvidence,
+  research: ResearchFn,
 ): Promise<ScriptResult> {
   const { job } = ctx
   const docs = storyDocuments(evidence, job)
   if (docs.length === 0) throw new ScriptStageError('no_evidence')
-  const run = await p.runStory(sdeps, { method, title: job.title, docs })
+  const item = { itemId: job.itemId, canonicalUrl: job.canonicalUrl }
+  const explain: ExplainFn = async (queries) => {
+    const run = await p.runBackground(
+      { research: tracedResearch(ctx, research), log: sdeps.log },
+      { plan: { conceptQueries: queries }, item },
+      EXPLAIN_BACKGROUND,
+    )
+    return run.background.documents
+  }
+  const run = await p.runStory(sdeps, {
+    method,
+    title: job.title,
+    docs,
+    ...(method === 'complex' ? { explain } : {}),
+  })
   ctx.trace.setPlan({ method, ...run.notes })
   ctx.trace.setLedger(run.ledger)
   ctx.trace.setHook(run.hook, method)
@@ -235,7 +251,9 @@ export function createScriptStage(deps: ScriptStageDeps): Stages['script'] {
       evidence.chunks,
     )
     aborted()
-    if (method !== 'lesson') return storyStage(ctx, p, sdeps, method, evidence)
+    if (method !== 'lesson') {
+      return storyStage(ctx, p, sdeps, method, evidence, deps.research.research)
+    }
 
     const planned = await p.runPlan(sdeps, { item, evidence }, { style, requireText: true })
     aborted()

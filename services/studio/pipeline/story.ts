@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { cleanQueries } from './background'
 import type { LlmReply, LlmRequest, StageDeps } from './deps'
 import { newsDocuments } from './facts'
 import { hookSentences } from './hook'
@@ -29,11 +30,26 @@ const MAX_ATTEMPTS = 3
 const MIN_FACTS = 3
 const PREVIOUS_MAX_CHARS = 12_000
 const MAX_TOKENS = /max_tokens/
+const MAX_EXPLAIN_QUERIES = 4
+const EXPLAIN_DOC_MAX_CHARS = 4_000
+const EXPLAIN_MAX_CHARS = 16_000
 // a period at a caption break that cuts a sentence: the voice stops where the sentence goes on
 const BROKEN_SENTENCE =
   /\S*[.!?]["'\u2019\u201D]?\s+(?:after|and|but|or|so|then|because|which|while|with|to|of|for|as|if|that|when|where|who)\b/
 
-export type StoryDoc = { n: number; url: string; title: string; text: string }
+/** `background` pages explain a term the story uses; they are never the news itself. */
+export type StoryDoc = {
+  n: number
+  url: string
+  title: string
+  text: string
+  background?: boolean
+}
+
+export type ExplainDoc = { url: string; title: string; text: string }
+
+/** Researches plain explanations of the terms a viewer needs, by search query. */
+export type ExplainFn = (queries: string[]) => Promise<ExplainDoc[]>
 
 type Item = { title: string; canonicalUrl: string }
 
@@ -67,7 +83,9 @@ export function sourcesBlock(prompts: PromptSet, docs: StoryDoc[]): string {
     .map((d) =>
       renderPrompt(prompts, 'studio.story.source', {
         n: d.n,
-        title: JSON.stringify(d.title),
+        title: d.background
+          ? `${JSON.stringify(d.title)} [background explainer]`
+          : JSON.stringify(d.title),
         url: d.url,
         text: untrusted(`source ${d.n}`, d.url, d.text),
       }),
@@ -142,12 +160,19 @@ export function buildLedger(
       )
       continue
     }
-    facts.push({ id: f.id, kind: 'news', claim: f.quote, quote: f.quote, sourceUrl: hit.url })
+    const background = docs.find((d) => d.url === hit.url)?.background === true
+    facts.push({
+      id: f.id,
+      kind: background ? 'concept' : 'news',
+      claim: f.quote,
+      quote: f.quote,
+      sourceUrl: hit.url,
+    })
   }
   const documents = [...new Map(docs.map((d) => [d.url, d])).values()].map((d) => ({
     url: d.url,
     title: d.title,
-    kind: 'news' as const,
+    kind: d.background ? ('concept' as const) : ('news' as const),
   }))
   return { ledger: { facts, documents }, dropped }
 }
@@ -349,6 +374,60 @@ function winningAngle(mined: Record<string, unknown> | null): unknown {
   return angles.find((a) => a?.name === mined?.winner) ?? angles[0] ?? null
 }
 
+/** The search queries the angle step asked for, to explain the terms a newcomer would not know. */
+export function explainQueries(mined: Record<string, unknown> | null): string[] {
+  try {
+    return cleanQueries(mined?.explain).slice(0, MAX_EXPLAIN_QUERIES)
+  } catch {
+    return []
+  }
+}
+
+/** Explainer pages numbered after the news sources, each and all of them capped. */
+export function withBackground(docs: StoryDoc[], extra: ExplainDoc[]): StoryDoc[] {
+  const out = [...docs]
+  const seen = new Set(docs.map((d) => d.url))
+  let room = EXPLAIN_MAX_CHARS
+  for (const doc of extra) {
+    if (room <= 0) break
+    if (seen.has(doc.url) || !doc.text.trim()) continue
+    seen.add(doc.url)
+    const text = doc.text.slice(0, Math.min(EXPLAIN_DOC_MAX_CHARS, room))
+    room -= text.length
+    out.push({ n: out.length + 1, url: doc.url, title: doc.title, text, background: true })
+  }
+  return out
+}
+
+/** An explain step that fails or finds nothing leaves the news sources as they were. */
+async function explained(
+  deps: StageDeps,
+  docs: StoryDoc[],
+  queries: string[],
+  explain: ExplainFn | undefined,
+): Promise<StoryDoc[]> {
+  const log = deps.log.child({ step: 'studio.complex.explain' })
+  if (!explain || queries.length === 0) {
+    log.info({ queries: queries.length, wired: explain !== undefined }, 'explain skipped')
+    return docs
+  }
+  try {
+    const extra = await explain(queries)
+    const out = withBackground(docs, extra)
+    log.info(
+      { queries: queries.length, found: extra.length, added: out.length - docs.length },
+      'explain done',
+    )
+    return out
+  } catch (err) {
+    log.warn(
+      { queries: queries.length, err: err instanceof Error ? err.message : String(err) },
+      'explain failed, writing from the news only',
+    )
+    return docs
+  }
+}
+
 /** A rewrite replaces the draft only when it still parses as a full draft. */
 function rewritten(current: string, answer: Record<string, unknown> | null): string {
   const script = answer?.script
@@ -361,23 +440,25 @@ function rewritten(current: string, answer: Record<string, unknown> | null): str
  */
 export async function runComplex(
   deps: StageDeps,
-  input: { title: string; docs: StoryDoc[] },
+  input: { title: string; docs: StoryDoc[]; explain?: ExplainFn },
 ): Promise<StoryRun> {
   const { prompts } = deps
   const log = deps.log.child({ method: 'complex' })
   const spend = new Spend(deps.llm)
   log.info({ docs: input.docs.length }, 'story start')
-  const sources = sourcesBlock(prompts, input.docs)
   const vars = formatVars()
 
   const mined = await steer(deps, spend, {
     system: renderPrompt(prompts, 'studio.complex.angles.system'),
     user: renderPrompt(prompts, 'studio.complex.angles.task', {
       title: JSON.stringify(input.title),
-      sources,
+      sources: sourcesBlock(prompts, input.docs),
     }),
     label: 'studio.complex.angles',
   })
+  const queries = explainQueries(mined)
+  const docs = await explained(deps, input.docs, queries, input.explain)
+  const sources = sourcesBlock(prompts, docs)
   const angle = winningAngle(mined)
   const angleText = angle ? JSON.stringify(angle, null, 2) : 'none'
   log.info(
@@ -415,7 +496,11 @@ export async function runComplex(
     log.warn('complex draft hit max_tokens, the repair loop writes it again')
   }
 
-  const notes: Record<string, unknown> = { angle, hooks }
+  const notes: Record<string, unknown> = {
+    angle,
+    hooks,
+    explain: { queries, added: docs.length - input.docs.length },
+  }
   const draftJson = draft === undefined ? null : readJson(draft)
   if (draft !== undefined && draftJson && parseDraft(draftJson).script) {
     let current = JSON.stringify(draftJson)
@@ -450,7 +535,7 @@ export async function runComplex(
     system: writeSystem,
     task: writeTask,
     label: 'studio.complex.write',
-    docs: input.docs,
+    docs,
     first: draft,
   })
   return {
@@ -464,7 +549,7 @@ export async function runComplex(
 
 export function runStory(
   deps: StageDeps,
-  input: { method: StoryMethod; title: string; docs: StoryDoc[] },
+  input: { method: StoryMethod; title: string; docs: StoryDoc[]; explain?: ExplainFn },
 ): Promise<StoryRun> {
   return input.method === 'complex' ? runComplex(deps, input) : runSimple(deps, input)
 }

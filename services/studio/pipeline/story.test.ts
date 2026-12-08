@@ -8,7 +8,9 @@ import {
   parseDraft,
   runComplex,
   runSimple,
+  explainQueries,
   storyDocuments,
+  withBackground,
   type StoryDoc,
 } from './story'
 
@@ -258,6 +260,55 @@ describe('runComplex', () => {
     expect(run.script.title).toBe('the draft')
   })
 
+  const EXPLAINER = {
+    url: 'https://docs.example/compiler',
+    title: 'what a compiler does',
+    text: 'a compiler turns source code into a program before it ever runs.',
+  }
+
+  it('researches the terms the angle asks to explain and adds them as background sources', async () => {
+    const { deps: d, calls } = deps(
+      answers({
+        'studio.complex.angles': JSON.stringify({
+          angles: [{ name: 'a' }],
+          winner: 'a',
+          explain: ['what is a compiler', 'what is a compiler', ''],
+        }),
+      }),
+    )
+    const asked: string[][] = []
+    const run = await runComplex(d, {
+      title: 'owner/repo',
+      docs: DOCS,
+      explain: async (queries) => {
+        asked.push(queries)
+        return [EXPLAINER]
+      },
+    })
+    expect(asked).toEqual([['what is a compiler']])
+    expect(calls[0]!.user).not.toContain('background explainer')
+    expect(calls[2]!.user).toContain('3 "what a compiler does" [background explainer]')
+    expect(run.ledger.documents.at(-1)).toMatchObject({ url: EXPLAINER.url, kind: 'concept' })
+    expect(run.notes.explain).toEqual({ queries: ['what is a compiler'], added: 1 })
+  })
+
+  it('writes from the news alone when the explain step fails', async () => {
+    const { deps: d, calls } = deps(
+      answers({
+        'studio.complex.angles': JSON.stringify({ angles: [], explain: ['what is rust'] }),
+      }),
+    )
+    const run = await runComplex(d, {
+      title: 'owner/repo',
+      docs: DOCS,
+      explain: async () => {
+        throw new Error('research is down')
+      },
+    })
+    expect(calls[2]!.user).not.toContain('background explainer')
+    expect(run.notes.explain).toEqual({ queries: ['what is rust'], added: 0 })
+  })
+
   it('goes on without an angle or a hook when those steps fail', async () => {
     const { deps: d, calls } = deps(
       answers({ 'studio.complex.angles': 'nope', 'studio.complex.hooks': 'nope' }),
@@ -265,5 +316,36 @@ describe('runComplex', () => {
     const run = await runComplex(d, { title: 'owner/repo', docs: DOCS })
     expect(calls[2]!.user).toContain('none')
     expect(run.script.title).toBe('the checked one')
+  })
+})
+
+describe('explainQueries', () => {
+  it('keeps up to four distinct non-empty queries and ignores a missing list', () => {
+    expect(explainQueries({ explain: ['a', 'A', ' b ', 'c', 'd', 'e'] })).toEqual([
+      'a',
+      'b',
+      'c',
+      'd',
+    ])
+    expect(explainQueries({ explain: 'a' })).toEqual([])
+    expect(explainQueries(null)).toEqual([])
+  })
+})
+
+describe('withBackground', () => {
+  it('numbers explainers after the news, skips repeats and empties, and caps their size', () => {
+    const big = { url: 'https://x.example/big', title: 'big', text: 'x'.repeat(9_000) }
+    const out = withBackground(DOCS, [
+      { url: DOCS[0]!.url, title: 'dup', text: 'same page' },
+      { url: 'https://x.example/empty', title: 'empty', text: '  ' },
+      big,
+      { ...big, url: 'https://x.example/big2' },
+      { ...big, url: 'https://x.example/big3' },
+      { ...big, url: 'https://x.example/big4' },
+      { ...big, url: 'https://x.example/big5' },
+    ])
+    const added = out.slice(DOCS.length)
+    expect(added.map((d) => d.n)).toEqual([3, 4, 5, 6])
+    expect(added.every((d) => d.background && d.text.length === 4_000)).toBe(true)
   })
 })

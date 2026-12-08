@@ -254,6 +254,26 @@ describe('createScriptStage script methods', () => {
     },
   )
 
+  it('gives only the complex method an explain step backed by background research', async () => {
+    const p = pipeline([])
+    await createScriptStage({ research: research(storyEvidence), pipeline: p })(
+      withMethod('simple'),
+    )
+    expect(vi.mocked(p.runStory).mock.calls[0]![1].explain).toBeUndefined()
+
+    const q = pipeline([])
+    await createScriptStage({ research: research(storyEvidence), pipeline: q })(
+      withMethod('complex'),
+    )
+    const explain = vi.mocked(q.runStory).mock.calls[0]![1].explain
+    expect(explain).toBeTypeOf('function')
+    const docs = await explain!(['what is a compiler'])
+    const [, input, opts] = vi.mocked(q.runBackground).mock.calls[0]!
+    expect(input.plan.conceptQueries).toEqual(['what is a compiler'])
+    expect(opts).toEqual({ maxPages: 4, dumpChars: 20_000 })
+    expect(docs).toEqual([{ url: 'https://nist.gov/a', title: 'NIST', text: 'text' }])
+  })
+
   it('keeps the lesson pipeline when the profile names no method', async () => {
     const order: string[] = []
     await createScriptStage({ research: research(), pipeline: pipeline(order) })(
