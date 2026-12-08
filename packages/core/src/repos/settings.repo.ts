@@ -202,6 +202,10 @@ export const SETTINGS = {
   ),
   studioDailySpendCapUsd: def('studio_daily_spend_cap_usd', z.number().positive(), 2),
   pipelinePaused: def('pipeline_paused', pipelinePauseSchema.nullable(), null),
+  /** ISO time the weekly learning analysis last started; the run stamps it before the model call. */
+  learningLastRunAt: def('learning_last_run_at', z.string().datetime().nullable(), null),
+  /** Set by the admin's "Run now"; the next hourly ingest tick runs the analysis and clears it. */
+  learningRunRequested: def('learning_run_requested', z.boolean(), false),
 } as const
 
 /** The allowed values of an enum setting, or null for any other schema. */

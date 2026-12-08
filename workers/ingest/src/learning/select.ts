@@ -52,19 +52,19 @@ function postedBetween(r: LearningReel, now: Date, fromDays: number, toDays: num
   return age >= fromDays * DAY_MS && age <= toDays * DAY_MS
 }
 
-export function inWindow(
-  reels: readonly LearningReel[],
+export function inWindow<T extends LearningReel>(
+  reels: readonly T[],
   now: Date,
   fromDays = WINDOW_FROM_DAYS,
   toDays = WINDOW_TO_DAYS,
-): LearningReel[] {
+): T[] {
   return reels.filter((r) => postedBetween(r, now, fromDays, toDays))
 }
 
 /** Top and bottom by score; with fewer than ten reels the top takes the larger half, no overlap. */
-export function rankReels(reels: readonly LearningReel[]): {
-  top: LearningReel[]
-  bottom: LearningReel[]
+export function rankReels<T extends LearningReel>(reels: readonly T[]): {
+  top: T[]
+  bottom: T[]
 } {
   const sorted = [...reels].sort((a, b) => score(b) - score(a))
   const topSize = Math.min(RANK_SIZE, Math.ceil(sorted.length / 2))

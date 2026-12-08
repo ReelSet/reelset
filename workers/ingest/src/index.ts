@@ -5,6 +5,7 @@ import { createFirecrawlFallback } from './firecrawl'
 import { processReelRequests } from './generate/process'
 import { hasAnyWatermark } from './ingest/repo'
 import { runIngest } from './ingest/run'
+import { LEARNING_MODEL, createLearningStore, runLearning } from './learning/run'
 import { createClaudeClient } from './pipeline/claude'
 import { handleMessage } from './pipeline/consumer'
 import type { GateDeps } from './pipeline/gate'
@@ -70,6 +71,38 @@ async function onIngestCron(env: Env, log: Logger): Promise<void> {
       { mode },
     )
   })
+}
+
+// Weekly; never fails the ingest cron. A run that throws has already stamped itself, so it waits a week.
+async function onLearningTick(env: Env, log: Logger): Promise<void> {
+  try {
+    await withDb(env, log, async (db) => {
+      const l = log.child({ op: 'learning' })
+      if (!env.CLAUDE_API_KEY) {
+        l.debug('learning skipped: no CLAUDE_API_KEY')
+        return
+      }
+      const outcome = await runLearning({
+        log: l,
+        now: () => new Date(),
+        store: createLearningStore(db, l),
+        traces: {
+          async get(key) {
+            const object = await env.TRACES.get(key)
+            return object ? object.json() : null
+          },
+        },
+        llm: createClaudeClient(env.CLAUDE_API_KEY, LEARNING_MODEL, l, {
+          effort: 'high',
+          maxOutputTokens: 16_000,
+        }),
+        model: LEARNING_MODEL,
+      })
+      if (outcome.ran) l.info(outcome, 'learning run done')
+    })
+  } catch (err) {
+    log.error(errorFields(err), 'learning run failed')
+  }
 }
 
 async function runGenerate(env: Env, log: Logger): Promise<void> {
@@ -148,7 +181,13 @@ export default {
     const log = makeLogger(env).child({ cron: controller.cron })
     const startedAt = performance.now()
     try {
-      if (controller.cron === INGEST_CRON) await onIngestCron(env, log)
+      if (controller.cron === INGEST_CRON) {
+        try {
+          await onIngestCron(env, log)
+        } finally {
+          await onLearningTick(env, log)
+        }
+      }
       else if (controller.cron === RECONCILE_CRON) await onReconcileCron(env, log)
       else log.warn('unknown cron expression, ignoring')
       log.info({ durationMs: Math.round(performance.now() - startedAt) }, 'scheduled run complete')

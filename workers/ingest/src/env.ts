@@ -8,6 +8,8 @@ export interface Env {
   RENDER: Fetcher
   GEMINI_API_KEY: string
   CLAUDE_API_KEY?: string
+  /** Run traces of craft reels, read by the weekly learning analysis. */
+  TRACES: R2Bucket
   GEMINI_EMBEDDING_MODEL?: string
   GITHUB_TOKEN?: string
   FIRECRAWL_API_KEY?: string
